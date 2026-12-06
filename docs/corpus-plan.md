@@ -43,6 +43,18 @@ Invite native readers and writers who regularly type the language in Latin scrip
 
 **Source pilot:** select 100 train forms per language (400 total): 25 common low-ambiguity forms, 25 forms with multiple attested Romanizations, 25 language-specific orthographic cases, and 25 cross-source or cross-language near-collisions. Two reviewers independently label each form and alias, then resolve every disagreement. Record agreement on native form, NFC normalization, naturalness of each alias, ambiguity class and disposition. Keep the pilot sample and row IDs in a review ledger, not in this plan. The local candidate queues provide source line numbers for pilot preparation. The pilot awaits assigned native reviewers.
 
+### Automated pilot preparation
+
+Run the worksheet generator with Python 3.9 or later and the [audited local TSVs](dakshina-audit.md).
+
+```sh
+python3 scripts/l05_pilot.py /tmp/lipi-l05 /tmp/lipi-l05/pilot
+```
+
+Choose a new output directory outside the repository on each run. Give each reviewer a separate copy of `blind-prompts.json` for first-choice elicitation. Use `evidence.json` for the second pass and retain `SOURCE-NOTICE.md` with both files. IDs connect the prompts with original training line numbers and the rubric signals.
+
+The script selects 25 forms per stratum using exact lookup keys, script markers and attested aliases. The low-ambiguity stratum uses a collision check as a proxy. Reviewers confirm commonness and naturalness, validate the orthographic and collision cases, and record any replacements. The worksheet marks every case as pending native review.
+
 ### Pilot review worksheet
 
 Use the four project-authored [PRD starter examples](Obsidian_Phonetic_Transliteration_PRD.md#34-backspace-undo-and-english-preservation) to calibrate the reviewers on the rubric. Ask each reviewer to type their first Roman spelling from the native prompt before showing the starter alias. Then ask for a second plausible spelling and whether either input can suggest another common word or an intended Latin literal. These prompts are development fixtures and stay out of release evaluation.
