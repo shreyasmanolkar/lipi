@@ -2,7 +2,7 @@
 
 Lipi is a proposed offline-first phonetic typing plugin for [Obsidian](https://obsidian.md). It is intended to let people write in an Indic language using familiar Latin spellings, choose a native-script candidate, and keep Markdown syntax and English text intact.
 
-> **Project status: planning.** This repository currently contains the product and engineering plans only. There is no plugin runtime, installable build, build configuration, or automated test suite yet. The behavior below describes the proposal, not shipped functionality.
+> **Project status: development scaffold.** The plugin registers an English-default extension per Markdown editor and lets Obsidian handle typing. The features below are roadmap goals.
 
 ## What Lipi is planned to do
 
@@ -23,7 +23,16 @@ The proposed first release covers separate Hindi and Marathi profiles, Tamil, an
 
 ## Contributing
 
-There is no application code to build or run yet. To help with planning or implementation:
+Build the scaffold with Node.js and pnpm 12.8.1:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build
+```
+
+The build type-checks the source and emits `main.js`. Run `pnpm run typecheck` for the TypeScript check alone. To load the scaffold, copy `main.js` and `manifest.json` into `.obsidian/plugins/phonetic-typing/` in a disposable vault and enable **Phonetic Typing** under Community plugins. Open a synthetic Markdown note in Source mode and Live Preview, type in two splits, then disable the plugin and continue typing. Expect normal editor input throughout. The manifest's minimum version is provisional pending host verification.
+
+To help with implementation:
 
 1. Read the [PRD](docs/Obsidian_Phonetic_Transliteration_PRD.md) and the [development workflow](.agents/workflows/development.md).
 2. Choose an unchecked item in the [implementation checklist](docs/implementation-list.md) whose prerequisites are complete.
