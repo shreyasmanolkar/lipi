@@ -1,47 +1,37 @@
 # L01 host probe results
 
-Desktop runs on Arch Linux x86_64 on 2026-12-06 used separate synthetic vaults and profiles, probe 0.1.0, and Chromium DevTools keyboard input. Runtime API versions were 1.8.7 (official AppImage) and 1.15.1 (profile update).
+L01 is complete. Desktop verification on Arch Linux x86_64 used disposable vaults and separate profiles with Vim disabled. The probe reported all three runtime API versions directly. The installed package and the updated runtime were exercised separately.
 
-## Versions
+| Host | Runtime API | Source and Live Preview | Pane ownership | Clean unload |
+| --- | --- | --- | --- | --- |
+| Official minimum AppImage | 1.8.7 | Input, geometry, and list/task/table history verified | Different note split, same note split, and popout verified | Two cycles passed |
+| Installed Arch package 1.13.7-1 | 1.13.7 | Input, geometry, and list/task/table history verified | Different note split, same note split, and popout verified | Two cycles passed |
+| AppImage launcher with updated app package | 1.15.1 | Input, geometry, and list/task/table history verified | Different note split, same note split, and popout verified | Two cycles passed |
 
-| Item | Version | Source/status |
-|---|---|---|
-| pnpm | 12.8.1 | `package.json` and `pnpm-lock.yaml` |
-| Obsidian declarations | 1.8.7 | pinned `obsidian` dev dependency |
-| CodeMirror state | 6.5.2 | pinned `@codemirror/state` dev dependency |
-| CodeMirror view | 6.38.6 | pinned `@codemirror/view` dev dependency |
-| esbuild | 0.25.12 | pinned dev dependency |
-| TypeScript | 5.9.3 | pinned dev dependency |
-| Candidate minimum host | 1.8.7 | provisional candidate from the current manifest; actual host behavior must be tested before this is treated as a supported minimum |
-| Installed current desktop package | Obsidian 1.13.7-1 | installed Arch package; runtime `apiVersion` and probe traces pending |
+The frozen lockfile pins pnpm 12.8.1, Obsidian declarations 1.8.7, CodeMirror state 6.5.2, view 6.38.6, commands 6.8.1, esbuild 0.25.12, and TypeScript 5.9.3. Probe 0.1.0 loaded the four external modules on each host: `obsidian`, `@codemirror/state`, `@codemirror/view`, and `@codemirror/commands`. The probe manifest keeps the tested candidate minimum at 1.8.7. The production compatibility gate is tracked in L06.
 
-## Runtime behavior matrix
+## Input and history
 
-Fill exact runtime API version and outcomes from the copied probe report. Keep each result tied to its host build and platform.
+Chromium DevTools sent keyboard input to Obsidian, and the editor received text-only DOM paste and drop events with synthetic data. All six runtime and mode combinations produced the following CodeMirror changes. Offsets are zero-based UTF-16 half-open ranges in the isolated input scenario.
 
-| Host build / platform | Mode or layout | Public active-view ownership | Change category / order / range | Undo/Redo and Enter result |
-|---|---|---|---|---|
-| Candidate minimum 1.8.7 | Source | Pending | Pending | Pending |
-| Candidate minimum 1.8.7 | Live Preview | Pending | Pending | Pending |
-| Candidate minimum 1.8.7 | split, same-note split, popout | Pending | Pending | Pending |
-| Installed current 1.13.7-1, desktop Linux | Source | Pending | Pending | Pending |
-| Installed current 1.13.7-1, desktop Linux | Live Preview | Pending | Pending | Pending |
-| Installed current 1.13.7-1, desktop Linux | split, same-note split, popout | Pending | Pending | Pending |
+| Category | CM6 user event | Old range | New range |
+| --- | --- | --- | --- |
+| Typing, first key | `input.type` | [16,16) | [16,17) |
+| Typing, second key | `input.type` | [17,17) | [17,18) |
+| Backspace | `delete.backward` | [17,18) | [17,17) |
+| Paste | `input.paste` | [17,17) | [17,18) |
+| Drop | `input.drop` | [18,18) | [18,19) |
+| Undo | `undo` | [18,19) | [18,18) |
+| Redo | `redo` | [18,18) | [18,19) |
 
-## Clean unload
+For example, 1.8.7 Live Preview recorded the first key as `cm6.view.update` (17), `cm6.transaction` (18), and `obsidian.editor-change` (19), with the cursor moving from 16 to 17. The same order held for the first key in the other five runs. The recorder preserves host event labels, including unclassified edits, and reports `addToHistory` as null when absent.
 
-Pending. Record whether `plugin.onunload` and all `cm6.view.destroy` events were observed, then confirm normal editing and history work after disable. Repeat enable/disable once and verify no duplicate observer events.
+Isolated list and task Enter continued with the host bullet and unchecked task prefixes. Table Enter split the source line in Source mode and added a formatted row in Live Preview. Undo restored the complete before document, and Redo restored the complete after document for each isolated case. The [L02 ledger](L02-RESULTS.md) covers the nested table cell editor and its row insertion separately.
 
-## Execution notes
+## Ownership and unload
 
-### Runtime observations
+The probe reported the expected Source (`false`) and Live Preview (`true`) state. On all three runtimes, ownership snapshots followed focus in the sequence of editor IDs 1 → 2 → 1 → 2 → 1 → 3 → 1 (main, different note split, main, same note split, main, popout, main). Each snapshot had exactly one editor identified as active. Each visible view had a distinct CM6 view and Obsidian editor ID, even when two panes displayed the same note. The popout emitted both window-open and window-close events.
 
-- Both runtimes loaded the probe with the three host imports `obsidian`, `@codemirror/state`, and `@codemirror/view`. Both registered CM6 views and destroyed all tracked views before `plugin.onunload`, which reported zero remaining views.
-- On 1.15.1, Source and Live Preview reported false and true respectively without replacing the original view. Same-note splits reported distinct editor IDs 1 and 2. The active ID followed focus. A different-note split and popout also resolved to editor 2, then focus returned to editor 1. On 1.8.7, the active editor IDs changed from 2 to 3 for the split and popout and returned to 2 in the main window.
-- On 1.15.1, a plain newline produced `input` at sequence 40 after `cm6.view.update` (39) and before `obsidian.editor-change` (41). The old range was [324, 324), the new range [324, 325), and the cursor moved to 325. Undo and Redo reversed and restored those ranges. The other same-note view received separate `set` transactions. On 1.8.7, same-note updates also produced `set` transactions during the observed undo and redo.
-- On 1.15.1, Source Enter continued a bullet and an unchecked task, and split a table row as Markdown source. Live Preview continued the unchecked task and inserted a table row. Undo restored the before text in those checks. Exact Redo matched in Source task and table checks and Live Preview task. Source bullet and Live Preview table require a clean isolated rerun to resolve mismatches. The Live Preview bullet attempt landed in the table and is inconclusive.
-- On 1.8.7, one multi-pane history attempt restored the before text on Undo, but its Redo produced additional edits in the shared fixture. This does not establish the list, task, or table history baseline.
+After closing extra panes, two disable/re-enable cycles per runtime destroyed the remaining CM6 view and candidate panel before `plugin.onunload`, which reported zero tracked views. Typing and Undo/Redo worked while disabled. The first typed edit after each re-enable produced one transaction record, with no duplicate observer. These runs supersede the earlier results that mixed history across fixture resets and panes.
 
-Remaining checks are isolated list, task, and table history on 1.8.7, the inconclusive 1.15.1 history cases, typing/paste/drop/delete classification on both hosts, and a clean post-disable typing and re-enable cycle. Keep L01 open pending those checks.
-
-- 2026-12-06: The installed Arch package is `obsidian` 1.13.7-1. A launch with an isolated profile and the synthetic vault did not load the probe: the fresh profile had no registered `obsidian.json` vault entry. Obsidian's updater reported 1.15.1 and downloaded that release into the isolated `/tmp` profile before the app exited. The installed package and `/usr/lib/obsidian` files remain at 1.13.7-1. No host behavior was recorded, so none of the matrix rows above are claimed as verified.
+Build, installation, manual reproduction, and trace export instructions are in the [probe README](README.md).

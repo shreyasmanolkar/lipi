@@ -11,8 +11,8 @@ import {
   EditorView,
   ViewPlugin,
   keymap,
-  type ViewUpdate,
 } from "@codemirror/view";
+import { editorInfoField } from "obsidian";
 
 type CandidateSession = {
   from: number;
@@ -59,6 +59,7 @@ const candidateSession = StateField.define<CandidateSession | null>({
       ranges.length === 1 &&
       ranges[0].from === ranges[0].to &&
       /^[A-Za-z]$/.test(ranges[0].text) &&
+      transaction.startState.selection.ranges.length === 1 &&
       transaction.startState.selection.main.empty &&
       transaction.startState.selection.main.head === ranges[0].from &&
       selection.empty;
@@ -66,6 +67,13 @@ const candidateSession = StateField.define<CandidateSession | null>({
     if (!oneFreshAsciiLetter) return null;
 
     const inserted = ranges[0];
+    const state = transaction.startState;
+    const line = state.doc.lineAt(inserted.from);
+    if (
+      state.field(editorInfoField, false)?.file?.path !== "Host-Probe.md" ||
+      !/^(?:- (?:\[ \] )?|\| )?L02 /.test(line.text)
+    ) return null;
+
     const adjacent = value && value.to === inserted.from && value.enterArmed === false;
     const from = adjacent ? value.from : inserted.from;
     const raw = adjacent ? value.raw + inserted.text : inserted.text;
@@ -86,6 +94,7 @@ const candidateSession = StateField.define<CandidateSession | null>({
 });
 
 let traceLater: Trace = () => {};
+let structuralCommitInProgress = false;
 
 function annotationsFor(
   transaction: Transaction,
@@ -131,17 +140,22 @@ function commitAsOwnTransaction(
   if (text === session.raw) {
     view.dispatch({ effects: sessionEffect.of(null) });
   } else {
-    view.dispatch({
-      changes: { from: session.from, to: session.to, insert: text },
-      selection: { anchor: cursor },
-      effects: sessionEffect.of(null),
-      annotations: [
-        Transaction.userEvent.of("input.complete"),
-        Transaction.addToHistory.of(true),
-        isolateHistory.of("full"),
-      ],
-      scrollIntoView: true,
-    });
+    structuralCommitInProgress = reason === "structural-enter";
+    try {
+      view.dispatch({
+        changes: { from: session.from, to: session.to, insert: text },
+        selection: { anchor: cursor },
+        effects: sessionEffect.of(null),
+        annotations: [
+          Transaction.userEvent.of("input.complete"),
+          Transaction.addToHistory.of(true),
+          isolateHistory.of("full"),
+        ],
+        scrollIntoView: true,
+      });
+    } finally {
+      structuralCommitInProgress = false;
+    }
   }
   trace("l02.commit-before-host", {
     reason,
@@ -256,12 +270,13 @@ function enterTransactionFilter(trace: Trace) {
     );
     const changes = transaction.changes.compose(replacement);
     const selection = transaction.newSelection.map(replacement);
-    const effects = StateEffect.mapEffects(transaction.effects, replacement);
     const syntheticEffectPositionBefore = transaction.changes.mapPos(session.to, 1);
-    const mappedSyntheticEffect = StateEffect.mapEffects(
-      [syntheticHostEnterEffect.of(syntheticEffectPositionBefore)],
+    // Exercise the same mapping and dispatch as native effects on this fixture.
+    const effects = StateEffect.mapEffects(
+      [...transaction.effects, syntheticHostEnterEffect.of(syntheticEffectPositionBefore)],
       replacement,
-    ).find((effect) => effect.is(syntheticHostEnterEffect));
+    );
+    const mappedSyntheticEffect = effects.find((effect) => effect.is(syntheticHostEnterEffect));
     const copied = annotationsFor(
       transaction,
       effects,
@@ -272,7 +287,7 @@ function enterTransactionFilter(trace: Trace) {
       hostChangeCount: countChanges(transaction),
       hostEffectCount: transaction.effects.length,
       selectionMapped: true,
-      effectsMapped: transaction.effects.length,
+      effectsMapped: effects.length,
       syntheticEffectPositionBefore,
       syntheticEffectPositionAfter: mappedSyntheticEffect?.value ?? null,
       syntheticEffectIsMappingProbe: true,
@@ -331,7 +346,7 @@ function moveCandidate(view: EditorView, direction: number, trace: Trace): boole
 
 function isStructuralLine(view: EditorView, session: CandidateSession): "list" | "task" | "table" | null {
   const line = view.state.doc.lineAt(session.from).text;
-  if (/^\s*\|.*\|\s*$/.test(line)) return "table";
+  if (/^\s*\|.*\|\s*$/.test(line) || /^L02 table (?:baseline|Enter):/.test(line)) return "table";
   if (/^\s*(?:[-*+]\s+\[[ xX]\]\s+|\d+[.)]\s+)/.test(line)) return "task";
   if (/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(line)) return "list";
   return null;
@@ -385,6 +400,16 @@ export function createL02BoundaryExtension(trace: Trace) {
     candidateSession,
     makeBoundaryInputHandler(trace),
     enterTransactionFilter(trace),
+    // Live Preview can relay a cell edit synchronously into the parent editor.
+    // Some runtimes forward input.complete but omit the cell's isolation annotation.
+    EditorState.transactionExtender.of((transaction) => {
+      if (
+        !structuralCommitInProgress || !transaction.docChanged ||
+        !transaction.isUserEvent("input.complete") || transaction.annotation(isolateHistory)
+      ) return null;
+      trace("l02.relay-history-isolated");
+      return { annotations: isolateHistory.of("full") };
+    }),
     l02Keymap(trace),
     ViewPlugin.fromClass(class {
       private readonly panel: HTMLDivElement;
@@ -397,7 +422,7 @@ export function createL02BoundaryExtension(trace: Trace) {
           viewDocumentIsTopDocument: view.dom.ownerDocument === document,
           bodyPresent: Boolean(view.dom.ownerDocument.body),
         });
-        this.panel = document.createElement("div");
+        this.panel = view.dom.ownerDocument.createElement("div");
         this.panel.className = "lipi-l02-candidates";
         Object.assign(this.panel.style, {
           position: "fixed",
@@ -413,6 +438,11 @@ export function createL02BoundaryExtension(trace: Trace) {
         view.dom.ownerDocument.body.append(this.panel);
         trace("l02.candidate-panel-created", { attached: this.panel.isConnected });
         this.keydownCapture = (event) => {
+          if (
+            event.defaultPrevented || event.isComposing || this.view.composing ||
+            event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+            this.view.state.readOnly
+          ) return;
           const session = this.view.state.field(candidateSession);
           if (!session) return;
           if (event.key === "Enter") {

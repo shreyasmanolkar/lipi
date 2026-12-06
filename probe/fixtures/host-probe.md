@@ -27,10 +27,12 @@ L02 literal: |
 L02 prose Enter: |
 - L02 list Enter: |
 - [ ] L02 task Enter: |
+
 | L02 table header | other |
 | --- | --- |
 | L02 table baseline: | |
 | L02 table Enter: | |
+
 L02 hidden Tab: |
 L02 completion: |
 L02 multi A: |
