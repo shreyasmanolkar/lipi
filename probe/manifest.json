@@ -1,0 +1,9 @@
+{
+  "id": "lipi-host-probe",
+  "name": "Lipi Host Probe",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.7",
+  "description": "Disposable Obsidian host and CodeMirror behavior probe for Lipi.",
+  "author": "Lipi contributors",
+  "isDesktopOnly": false
+}
