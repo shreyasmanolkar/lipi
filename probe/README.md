@@ -1,10 +1,10 @@
 # Disposable Obsidian host probe
 
-This is a separate, temporary plugin for L01. It observes Obsidian and CodeMirror without changing document content. The trace stores event order, user-event category, UTF-16 range geometry, selection positions, history annotations, editor/view identities, mode, and public active-view ownership. It never records note text, selected text, or file paths.
+This is a separate, temporary plugin for L01/L02. It records host and CodeMirror transaction metadata and includes a deliberately small synthetic Hindi candidate prototype. The trace stores event order, user-event category, UTF-16 range geometry, selection positions, effect/history metadata, editor/view identities, mode, and public active-view ownership. It never records note text, selected text, or file paths. L02 assertions compare exact expected synthetic lines in memory and report only pass/fail and cursor lengths.
 
 ## Build
 
-The repository pins pnpm 12.8.1, Obsidian declarations 1.8.7, `@codemirror/state` 6.5.2, `@codemirror/view` 6.38.6, esbuild 0.25.12, and TypeScript 5.9.3. Install and build from the lockfile:
+The repository pins pnpm 12.8.1, Obsidian declarations 1.8.7, `@codemirror/state` 6.5.2, `@codemirror/view` 6.38.6, `@codemirror/commands` 6.8.1, esbuild 0.25.12, and TypeScript 5.9.3. Install and build from the lockfile:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -22,6 +22,7 @@ mkdir -p /tmp/lipi-host-probe-vault/.obsidian/plugins/lipi-host-probe
 cp probe/manifest.json /tmp/lipi-host-probe-vault/.obsidian/plugins/lipi-host-probe/manifest.json
 cp probe/dist/main.js /tmp/lipi-host-probe-vault/.obsidian/plugins/lipi-host-probe/main.js
 cp probe/fixtures/host-probe.md /tmp/lipi-host-probe-vault/Host-Probe.md
+cp probe/fixtures/namaste.md /tmp/lipi-host-probe-vault/namaste.md
 ```
 
 Open `/tmp/lipi-host-probe-vault` as a vault. In **Settings → Community plugins**, enable community plugins if prompted, then enable **Lipi Host Probe**. Open the developer console and filter for `lipi-host-probe`. The `plugin.onload` event reports the runtime API version, candidate minimum, pinned declaration/build versions, and actual external imports loaded by the bundle.
@@ -35,14 +36,16 @@ Use only `Host-Probe.md` in this vault. Do not copy personal notes or paste pers
 1. In Source mode, run **Record active Markdown editor ownership snapshot** from the command palette. Repeat in Live Preview. Record `livePreview`, `viewId`, `editorId`, and `isActiveMarkdownEditor`.
 2. Open a split with another note. Focus each pane and take a snapshot. Repeat with the same note in both splits. Confirm distinct CM6 view/editor IDs and that the public active Markdown editor matches only the focused pane.
 3. Move one pane to a popout window. Focus both the main window and popout, take snapshots, and record `workspace.window-open`/`window-close` plus active ownership. Popouts are a desktop-only scenario.
-4. On the fixture lines, type short synthetic input, backspace, paste synthetic input, drag/drop synthetic input, and run Undo/Redo. In the trace, record `docChangeCategory`, `userEvent`, `addToHistory`, old/new range geometry, and the relative sequence numbers of `cm6.view.update`, `cm6.transaction`, and `obsidian.editor-change`. Compare the visible fixture to its known before/after content and write the observed history result in [RESULTS.md](RESULTS.md); the trace intentionally does not include content.
-5. On the list, task, and table lines, press Enter once. Record the resulting text/selection behavior by visual inspection, then undo once and redo once. Do not use this probe as evidence for transliteration boundaries; it only observes host behavior.
-6. Disable the plugin while a note is open. Verify that normal typing, host Undo/Redo, and editor navigation still work.
+4. Put the caret immediately before `|` on each L02 boundary line. On the Space line, type `namaste`, choose the second preview candidate, and press Space once. Confirm the exact line `L02 space: नमस्कार |` and caret immediately before the marker. On the punctuation line, type `namaste,`; expect `L02 punctuation: नमस्ते,|`. On the literal line, choose **Keep English**, then Space; expect `L02 literal: namaste |`. The probe emits exact-text/cursor assertion IDs without retaining text.
+5. Type `namaste` on the prose Enter line and press Enter once. Repeat on the list, task, and table lines in both Source and Live Preview. Record the visible result, then Undo and Redo. For a structural line, the prototype commits in an isolated transaction during keydown capture and lets the original host Enter run. For plain prose it tries a CM transaction filter that composes the conversion with the host transaction and maps its selection/effects. Record whether `l02.enter-filter-preserved`, `l02.commit-before-host`, or a fail-open event occurred.
+6. Hide the candidate panel before pressing Tab on the hidden-Tab line to exercise commit plus host Tab. On the completion line, type `[[namaste` before the bar and press Tab while Obsidian offers the synthetic `namaste.md` link completion. Record which command owns Tab and whether the trace shows `l02.keymap`. On the multi-change lines, use Alt+Click to create two cursors, then type or press Enter once; confirm `changeRangeCount` and exact visible text. Compare `keydown` capture/bubble events for each case.
+7. On the L01 fixture lines, type short synthetic input, backspace, paste, drag/drop, and run Undo/Redo. In the trace, record `docChangeCategory`, `userEvent`, `addToHistory`, old/new range geometry, and the relative sequence numbers of `cm6.view.update`, `cm6.transaction`, and `obsidian.editor-change`. Record baseline history in [RESULTS.md](RESULTS.md), and L02 behavior in [L02-RESULTS.md](L02-RESULTS.md).
+8. Disable the plugin while a note is open. Verify that normal typing, host Undo/Redo, and editor navigation still work.
 
 Use the **Copy sanitized host probe report** command to copy the in-memory trace. The report is capped at 2,000 events and 20 ranges per transaction; it reports dropped records if the cap is reached. Clear the console before a run and keep only the synthetic-vault report.
 
 ## Build layout reference
 
-The probe follows the [official Obsidian sample plugin](https://github.com/obsidianmd/obsidian-sample-plugin): TypeScript entry point, manifest, lockfile-backed tools, and esbuild CommonJS bundle. Its build externalizes `obsidian`, Electron, CodeMirror, Lezer, and Node builtins using the sample's `esbuild.config.mjs` external list. The probe intentionally imports only `obsidian`, `@codemirror/state`, and `@codemirror/view` at runtime. It accesses editor ownership through public `editorInfoField` and `Workspace.getActiveViewOfType(MarkdownView)` APIs.
+The probe follows the [official Obsidian sample plugin](https://github.com/obsidianmd/obsidian-sample-plugin): TypeScript entry point, manifest, lockfile-backed tools, and esbuild CommonJS bundle. Its build externalizes `obsidian`, Electron, CodeMirror, Lezer, and Node builtins using the sample's `esbuild.config.mjs` external list. The probe imports `obsidian`, `@codemirror/state`, `@codemirror/view`, and `@codemirror/commands` at runtime. It accesses editor ownership through public `editorInfoField` and `Workspace.getActiveViewOfType(MarkdownView)` APIs. The L02 candidate panel and keydown instrumentation are isolated to the disposable probe and are not part of the production scaffold.
 
 The rationale and remaining verification gate are recorded in [the host-probe decision note](../.agents/notes/proposed/architecture/2026-12-06-l01-host-probe.md).

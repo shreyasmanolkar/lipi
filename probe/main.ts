@@ -1,5 +1,7 @@
 import { Transaction } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { isolateHistory } from "@codemirror/commands";
+import { createL02BoundaryExtension } from "./l02-boundary";
 import {
   apiVersion,
   editorInfoField,
@@ -178,6 +180,8 @@ class HostProbeRecorder {
       afterDocumentUtf16Length: transaction.newDoc.length,
       selectionBefore: this.selectionGeometry(transaction.startState.selection),
       selectionAfter: this.selectionGeometry(transaction.newSelection),
+      effectCount: transaction.effects.length,
+      isolateHistory: transaction.annotation(isolateHistory) ?? null,
       changeRangeCount: rangeCount,
       ranges,
       omittedRangeCount: Math.max(0, rangeCount - ranges.length),
@@ -292,7 +296,10 @@ export default class LipiHostProbePlugin extends Plugin {
       this.recorder.editorChanged(editor, info);
     }));
 
-    this.registerEditorExtension(createProbeExtension(this.recorder));
+    this.registerEditorExtension([
+      createProbeExtension(this.recorder),
+      ...createL02BoundaryExtension((event, detail) => this.recorder.record(event, detail)),
+    ]);
 
     this.addCommand({
       id: "record-ownership-snapshot",

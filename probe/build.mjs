@@ -32,7 +32,7 @@ const buildMetadata = {
   pluginVersion: manifest.version,
   packageManager: packageJson.packageManager,
   declaredVersions: Object.fromEntries(
-    ["obsidian", "@codemirror/state", "@codemirror/view", "esbuild", "typescript"]
+    ["obsidian", "@codemirror/state", "@codemirror/view", "@codemirror/commands", "esbuild", "typescript"]
       .map((name) => [name, packageJson.devDependencies[name]]),
   ),
 };
