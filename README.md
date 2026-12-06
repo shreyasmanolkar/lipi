@@ -23,14 +23,33 @@ The proposed first release covers separate Hindi and Marathi profiles, Tamil, an
 
 ## Contributing
 
-Build the scaffold with Node.js and pnpm 12.8.1:
+Use Node.js 22 or newer and the pinned pnpm 12.8.1 toolchain. From a clean checkout, install only the lockfile-pinned dependencies and run the CI checks:
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run test:unit
+pnpm run test:cm6
 pnpm run build
 ```
 
-The build type-checks the source and emits `main.js`. Run `pnpm run typecheck` for the TypeScript check alone. To load the scaffold, copy `main.js` and `manifest.json` into `.obsidian/plugins/phonetic-typing/` in a disposable vault and enable **Phonetic Typing** under Community plugins. Open a synthetic Markdown note in Source mode and Live Preview, type in two splits, then disable the plugin and continue typing. Expect normal editor input throughout. The manifest's minimum version is provisional pending host verification.
+`pnpm run build` type-checks the source, emits `main.js`, and audits the production bundle. The audit fails if Node or Electron runtime imports, bundled Obsidian/CM6/Lezer modules, unapproved external imports, remote resource references, or inconsistent manifest/version mappings are found. The plugin imports host modules through Obsidian's editor-extension registration path; those modules stay external so the host owns their runtime identity.
+
+The disposable vault under [tests/fixtures/vault](tests/fixtures/vault) contains synthetic Markdown only. Build the plugin, copy the fixture and install the output into a temporary vault:
+
+```sh
+pnpm run build
+mkdir -p /tmp/lipi-synthetic-vault
+cp -R tests/fixtures/vault/. /tmp/lipi-synthetic-vault/
+mkdir -p /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-typing
+cp main.js manifest.json /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-typing/
+```
+
+Open `/tmp/lipi-synthetic-vault` in Obsidian, enable **Phonetic Typing**, and use `Plugin smoke.md` in Source and Live Preview. Type, use Undo/Redo, open a split, disable the plugin, continue editing, and re-enable it. Normal editor input and history must keep working in every state. Repeat after restarting Obsidian if verifying unload behavior.
+
+The candidate desktop minimum is `1.8.7`; it remains provisional until the L06 compatibility review is complete. The manifest is desktop-only while physical mobile input/composition checks remain open. `versions.json` maps plugin version `0.0.1` to that minimum, following Obsidian's version fallback format.
+
+CI runs the same typecheck, unit, CM6 integration, and build/audit commands after `pnpm install --frozen-lockfile`.
 
 For the isolated L01 host probe, build and follow the synthetic-vault matrix in [probe/README.md](probe/README.md). Its trace records metadata only and does not log note text or paths.
 
@@ -41,4 +60,4 @@ To help with implementation:
 3. Keep work within that task, use synthetic Markdown fixtures, and record the evidence required by its “Done when” section.
 4. Run the checks documented by the affected component. For documentation-only changes, check local links and run `git diff --check`.
 
-All implementation checklist items are currently open. The project requires licensed language data and native-language review before advertising support for a language. See the PRD for the proposed privacy, safety, quality, and release gates.
+All implementation tasks remain open until their acceptance evidence is complete. The project requires licensed language data and native-language review before advertising support for a language. See the PRD for the proposed privacy, safety, quality, and release gates.

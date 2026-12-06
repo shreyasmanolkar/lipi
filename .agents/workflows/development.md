@@ -2,7 +2,7 @@
 
 1. Inspect the worktree and read the relevant PRD sections. Identify the acceptance scenarios and any unresolved engineering gate that affects the change.
 2. Implement the smallest end-to-end slice within scope. Use synthetic fixtures and keep expected behavior explicit. Update affected contracts and document runnable commands when introducing a component.
-3. Run the focused checks for the changed behavior and review the diff, including untracked files. For a documentation-only change, check local links and run `git diff --check`. For the plugin scaffold, run `pnpm install --frozen-lockfile` and `pnpm run build`. See the [synthetic vault smoke check](../../README.md#contributing) for host verification.
+3. Run the focused checks for the changed behavior and review the diff, including untracked files. For a documentation-only change, check local links and run `git diff --check`. For the plugin scaffold, run `pnpm install --frozen-lockfile`, `pnpm run typecheck`, `pnpm run test:unit`, `pnpm run test:cm6`, and `pnpm run build`. See the [synthetic vault smoke check](../../README.md#contributing) for host verification.
 4. Record commands, results, and any missing evidence in the handoff. For a lasting decision, update its note with links to the implementation and verification.
 
 ## Typing changes
