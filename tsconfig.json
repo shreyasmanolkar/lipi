@@ -8,5 +8,5 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["main.ts", "editor/**/*.ts"]
+  "include": ["main.ts", "editor/**/*.ts", "probe/**/*.ts"]
 }

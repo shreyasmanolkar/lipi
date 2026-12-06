@@ -32,6 +32,8 @@ pnpm run build
 
 The build type-checks the source and emits `main.js`. Run `pnpm run typecheck` for the TypeScript check alone. To load the scaffold, copy `main.js` and `manifest.json` into `.obsidian/plugins/phonetic-typing/` in a disposable vault and enable **Phonetic Typing** under Community plugins. Open a synthetic Markdown note in Source mode and Live Preview, type in two splits, then disable the plugin and continue typing. Expect normal editor input throughout. The manifest's minimum version is provisional pending host verification.
 
+For the isolated L01 host probe, build and follow the synthetic-vault matrix in [probe/README.md](probe/README.md). Its trace records metadata only and does not log note text or paths.
+
 To help with implementation:
 
 1. Read the [PRD](docs/Obsidian_Phonetic_Transliteration_PRD.md) and the [development workflow](.agents/workflows/development.md).

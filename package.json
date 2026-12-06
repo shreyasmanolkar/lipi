@@ -5,7 +5,8 @@
   "packageManager": "pnpm@12.8.1",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "pnpm run typecheck && esbuild main.ts --bundle --format=cjs --target=es2021 --external:obsidian --external:@codemirror/view --outfile=main.js"
+    "build": "pnpm run typecheck && esbuild main.ts --bundle --format=cjs --target=es2021 --external:obsidian --external:@codemirror/view --outfile=main.js",
+    "probe:build": "pnpm run typecheck && node probe/build.mjs"
   },
   "devDependencies": {
     "@codemirror/state": "6.5.2",
