@@ -12,7 +12,8 @@ import {
   ViewPlugin,
   keymap,
 } from "@codemirror/view";
-import { editorInfoField } from "obsidian";
+import { apiVersion, editorEditorField, editorInfoField } from "obsidian";
+import { allowsTransliteration, vimModeForView } from "./l04-vim";
 
 type CandidateSession = {
   from: number;
@@ -33,9 +34,24 @@ const syntheticHostEnterEffect = StateEffect.define<number>({
   },
 });
 
+function modeForState(state: EditorState) {
+  const view = state.field(editorEditorField, false);
+  return view ? vimModeForView(view, apiVersion) : "unknown";
+}
+
+function modeForView(view: EditorView) {
+  return vimModeForView(view, apiVersion);
+}
+
+function canTransliterateInView(view: EditorView): boolean {
+  return allowsTransliteration(modeForView(view));
+}
+
 const candidateSession = StateField.define<CandidateSession | null>({
   create: () => null,
   update(value, transaction) {
+    if (!allowsTransliteration(modeForState(transaction.startState))) return null;
+
     for (const effect of transaction.effects) {
       if (effect.is(sessionEffect)) return effect.value;
     }
@@ -70,10 +86,11 @@ const candidateSession = StateField.define<CandidateSession | null>({
     const state = transaction.startState;
     const line = state.doc.lineAt(inserted.from);
     const l02Fixture = /^(?:- (?:\[ \] )?|\| )?L02 /.test(line.text);
+    const l04InsertFixture = /^L04 insert candidate:/.test(line.text);
     const l03TouchFixture = /^L03 touch candidate:/.test(line.text);
     if (
       state.field(editorInfoField, false)?.file?.path !== "Host-Probe.md" ||
-      (!l02Fixture && !l03TouchFixture)
+      (!l02Fixture && !l03TouchFixture && !l04InsertFixture)
     ) return null;
 
     const adjacent = value && value.to === inserted.from && value.enterArmed === false;
@@ -172,6 +189,11 @@ function commitAsOwnTransaction(
 
 function makeBoundaryInputHandler(trace: Trace) {
   return EditorView.inputHandler.of((view, from, to, text, insert) => {
+    if (!canTransliterateInView(view)) {
+      trace("l04.input-suspended", { mode: modeForView(view), inputPath: "input-handler" });
+      return false;
+    }
+
     const session = view.state.field(candidateSession);
     const boundary = text === " " || /^[,;:!?]$/.test(text);
     if (!session || !boundary) return false;
@@ -240,7 +262,8 @@ function makeBoundaryInputHandler(trace: Trace) {
 function enterTransactionFilter(trace: Trace) {
   return EditorState.transactionFilter.of((transaction) => {
     const session = transaction.startState.field(candidateSession, false);
-    if (!session?.enterArmed || !transaction.docChanged) return transaction;
+    if (!session?.enterArmed || !transaction.docChanged ||
+        !allowsTransliteration(modeForState(transaction.startState))) return transaction;
     if (transaction.isUserEvent("input.type.compose")) {
       trace("l02.enter-filter-fail-open", { reason: "composition", effectCount: transaction.effects.length });
       return transaction;
@@ -326,6 +349,11 @@ function l02Keymap(trace: Trace) {
     {
       key: "Tab",
       run: (view) => {
+        if (!canTransliterateInView(view)) {
+          trace("l04.keymap-passed-through", { keyCategory: "tab", mode: modeForView(view) });
+          return false;
+        }
+
         const session = view.state.field(candidateSession);
         if (!session?.popupVisible) return false;
         commitAsOwnTransaction(view, session, trace, "visible-tab");
@@ -337,6 +365,14 @@ function l02Keymap(trace: Trace) {
 }
 
 function moveCandidate(view: EditorView, direction: number, trace: Trace): boolean {
+  if (!canTransliterateInView(view)) {
+    trace("l04.keymap-passed-through", {
+      keyCategory: direction > 0 ? "down" : "up",
+      mode: modeForView(view),
+    });
+    return false;
+  }
+
   const session = view.state.field(candidateSession);
   if (!session?.popupVisible) return false;
   const max = session.raw.toLowerCase() === "namaste" ? CANDIDATES.length : 0;
@@ -448,6 +484,16 @@ export function createL02BoundaryExtension(trace: Trace) {
             event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             this.view.state.readOnly
           ) return;
+          if (!canTransliterateInView(this.view)) {
+            if (event.key === "Enter" || event.key === "Tab") {
+              trace("l04.keydown-passed-through", {
+                keyCategory: event.key === "Enter" ? "enter" : "tab",
+                mode: modeForView(this.view),
+              });
+            }
+            return;
+          }
+
           const session = this.view.state.field(candidateSession);
           if (!session) return;
           if (event.key === "Enter") {
@@ -640,4 +686,23 @@ export function createL02BoundaryExtension(trace: Trace) {
       }
     }),
   ];
+}
+
+export function clearL02CandidateSession(view: EditorView): void {
+  if (view.state.field(candidateSession, false)) {
+    view.dispatch({ effects: sessionEffect.of(null) });
+  }
+}
+
+export function dismissL02CandidateSession(view: EditorView): boolean {
+  const session = view.state.field(candidateSession, false);
+  if (!session || !session.popupVisible) return false;
+  view.dispatch({
+    effects: sessionEffect.of({
+      ...session,
+      selected: CANDIDATES.length,
+      popupVisible: false,
+    }),
+  });
+  return true;
 }

@@ -1,8 +1,14 @@
 import { Transaction } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
-import { createL02BoundaryExtension } from "./l02-boundary";
+import {
+  clearL02CandidateSession,
+  createL02BoundaryExtension,
+  dismissL02CandidateSession,
+} from "./l02-boundary";
 import { createL03CompositionExtension } from "./l03-composition";
+import { createL04VimExtension, setL04ForceUnknownModeForProbe } from "./l04-vim";
+import { PINNED_HOST_API_VERSION } from "./l04-vim-contract";
 import {
   apiVersion,
   editorInfoField,
@@ -71,6 +77,13 @@ class HostProbeRecorder {
       packageManager: BUILD_METADATA.packageManager,
       declaredVersions: BUILD_METADATA.declaredVersions,
       loadedHostModules: HOST_MODULES,
+      vimModeAdapter: {
+        hostApiVersionPin: PINNED_HOST_API_VERSION,
+        modeSignal: "candidate view.cm.state.vim plus legacy vim-mode-change event",
+        provenance: "upstream CodeMirror Vim source; exact Obsidian-bundled revision unverified",
+        hostValidation: "passed on Arch Linux x86_64 with API 1.13.7",
+        unknownMode: "suspend candidate conversion and pass editor input through",
+      },
       privacy: "No document text, file paths, or selections' text are captured.",
     };
   }
@@ -301,6 +314,12 @@ export default class LipiHostProbePlugin extends Plugin {
 
     this.registerEditorExtension([
       createProbeExtension(this.recorder),
+      createL04VimExtension(
+        (event, detail) => this.recorder.record(event, detail),
+        apiVersion,
+        clearL02CandidateSession,
+        dismissL02CandidateSession,
+      ),
       ...createL02BoundaryExtension((event, detail) => this.recorder.record(event, detail)),
       createL03CompositionExtension((event, detail) => this.recorder.record(event, detail)),
     ]);
@@ -314,6 +333,24 @@ export default class LipiHostProbePlugin extends Plugin {
       id: "copy-probe-report",
       name: "Copy sanitized host probe report",
       callback: () => { void this.copyReport(); },
+    });
+    this.addCommand({
+      id: "l04-force-unknown-vim-mode",
+      name: "L04 test: force unknown Vim adapter mode",
+      callback: () => {
+        setL04ForceUnknownModeForProbe(true);
+        this.recorder.record("l04.unknown-mode-override", { enabled: true });
+        new Notice("L04 test gate: Vim conversion suspended until the override is cleared.");
+      },
+    });
+    this.addCommand({
+      id: "l04-clear-unknown-vim-mode",
+      name: "L04 test: clear unknown Vim adapter mode",
+      callback: () => {
+        setL04ForceUnknownModeForProbe(false);
+        this.recorder.record("l04.unknown-mode-override", { enabled: false });
+        new Notice("L04 test gate: Vim adapter mode detection restored.");
+      },
     });
   }
 

@@ -2,7 +2,7 @@ import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createL02BoundaryExtension } from "./l02-boundary";
 import { createL03CompositionExtension } from "./l03-composition";
-import { editorInfoField } from "./simulation-host";
+import { editorEditorField, editorInfoField } from "./simulation-host";
 
 type TraceEntry = { seq: number; event: string; detail: Record<string, unknown> };
 type Edit = (insert: string, userEvent: string, remove?: number) => void;
@@ -165,7 +165,7 @@ function run(scenario: Scenario, path: "raw" | "fallback") {
     state: EditorState.create({
       doc: prefix + "|",
       selection: { anchor: prefix.length },
-      extensions: [editorInfoField, createL03CompositionExtension(record)],
+      extensions: [editorEditorField, editorInfoField, createL03CompositionExtension(record)],
     }),
   });
   let textExact: boolean;
@@ -203,6 +203,7 @@ new EditorView({
     selection: { anchor: "L03 touch candidate: ".length },
     extensions: [
       editorInfoField,
+      editorEditorField,
       createL02BoundaryExtension(touch.record),
       createL03CompositionExtension(touch.record),
     ],

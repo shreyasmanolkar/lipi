@@ -52,6 +52,21 @@ L03 raw replacements: |
 L03 fallback replacements: |
 L03 touch candidate: |
 
+## L04 built-in Vim mode safety
+
+Use a disposable desktop vault and enable Obsidian's built-in Vim mode. The Insert candidate row is the only L04 row wired to show synthetic candidates.
+
+L04 insert candidate: |
+L04 normal mode commands: |
+L04 visual mode commands: |
+L04 replace mode: |
+L04 command line: |
+L04 macro recording and replay: |
+L04 dot repeat: |
+L04 counted commands: |
+L04 runtime Vim toggle: |
+L04 unknown adapter mode: |
+
 ## Split and mode ownership
 
 Open this same note in Source mode, Live Preview, a second split, a same-note split, and a popout. Use the probe snapshot command after each focus change.
