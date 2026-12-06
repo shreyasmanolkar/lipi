@@ -1,0 +1,17 @@
+# Project-scoped MCP servers for the Lipi repository.
+# Codex loads project settings for trusted repos and shares them with its CLI and IDE extension.
+
+[mcp_servers.playwright]
+# Microsoft Playwright MCP. npx installs the server package on first use.
+command = "npx"
+args = ["-y", "@playwright/mcp@latest"]
+startup_timeout_sec = 30
+tool_timeout_sec = 120
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.context7]
+# Hosted Context7 docs MCP. The API key stays in the local environment.
+url = "https://mcp.context7.com/mcp"
+bearer_token_env_var = "CONTEXT7_API_KEY"
+startup_timeout_sec = 30
+tool_timeout_sec = 60
