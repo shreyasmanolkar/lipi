@@ -34,7 +34,8 @@ Context7 supplied CodeMirror and Obsidian API references. Exact package signatur
   - [x] Run automated pilot preparation against the audited lexicons. Generated 400 cases, including 25 per stratum in each language, with native judgments pending. [Pilot procedure](corpus-plan.md#automated-pilot-preparation)
   - [ ] Confirm named native review owners, record the pilot judgments and adjudication, and finalize the independent evaluation sets.
 - [ ] **L06 · Sign off the feasibility gate** — Needs L02–L05. **Work:** review the probe, candidate interaction prototype, version findings and four-language corpus plan. Record decisions for Enter/history, composition, Vim and module compatibility, including what still requires full matrix verification. Resolve any blocked gate through a new probe or approved PRD scope decision. **Done when:** the evidence supports moving into production implementation under the selected scope. PRD §§2.2, 6.6.
-  - [ ] Record production Vim compatibility scope. L04 verified desktop API 1.13.7. [Evidence](../probe/L04-RESULTS.md#obsidian-host-results).
+  - [x] Record production Vim adapter scope and the supported behavior established by the probes. [Feasibility gate review](feasibility-gate.md#implementation-decisions)
+  - [ ] Close L03 and L05 with physical-device and corpus review evidence, or record an approved PRD scope decision. [Remaining sign-off evidence](feasibility-gate.md#evidence-required-before-sign-off)
 
 ## Phase 1 · Safe editor and engine core (PRD weeks 3–5)
 
