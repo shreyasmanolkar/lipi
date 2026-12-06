@@ -1,0 +1,17 @@
+{
+  "name": "phonetic-typing",
+  "version": "0.0.1",
+  "private": true,
+  "packageManager": "pnpm@12.8.1",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm run typecheck && esbuild main.ts --bundle --format=cjs --target=es2021 --external:obsidian --external:@codemirror/view --outfile=main.js"
+  },
+  "devDependencies": {
+    "@codemirror/state": "6.5.2",
+    "@codemirror/view": "6.38.6",
+    "esbuild": "0.25.12",
+    "obsidian": "1.8.7",
+    "typescript": "5.9.3"
+  }
+}
