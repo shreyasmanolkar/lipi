@@ -2,6 +2,7 @@ import { Transaction } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import { createL02BoundaryExtension } from "./l02-boundary";
+import { createL03CompositionExtension } from "./l03-composition";
 import {
   apiVersion,
   editorInfoField,
@@ -51,6 +52,7 @@ class HostProbeRecorder {
     const entry: ProbeEvent = {
       seq: ++this.sequence,
       at: new Date().toISOString(),
+      monotonicMs: Math.round(performance.now() * 1000) / 1000,
       event,
       ...detail,
     };
@@ -144,7 +146,7 @@ class HostProbeRecorder {
 
   report(): Record<string, unknown> {
     return {
-      formatVersion: 1,
+      formatVersion: 2,
       generatedAt: new Date().toISOString(),
       environment: this.environment(),
       droppedEvents: this.droppedEvents,
@@ -200,6 +202,7 @@ class HostProbeRecorder {
       hasEditorInfo: info !== undefined,
       hasObsidianEditor: editor !== undefined,
       livePreview: livePreview ?? null,
+      isComposing: view.composing,
       activeMarkdownEditorId: activeView ? this.editorId(activeView.editor) : null,
       isActiveMarkdownEditor: editor !== undefined && activeView?.editor === editor,
     };
@@ -299,6 +302,7 @@ export default class LipiHostProbePlugin extends Plugin {
     this.registerEditorExtension([
       createProbeExtension(this.recorder),
       ...createL02BoundaryExtension((event, detail) => this.recorder.record(event, detail)),
+      createL03CompositionExtension((event, detail) => this.recorder.record(event, detail)),
     ]);
 
     this.addCommand({

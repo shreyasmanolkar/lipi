@@ -69,9 +69,11 @@ const candidateSession = StateField.define<CandidateSession | null>({
     const inserted = ranges[0];
     const state = transaction.startState;
     const line = state.doc.lineAt(inserted.from);
+    const l02Fixture = /^(?:- (?:\[ \] )?|\| )?L02 /.test(line.text);
+    const l03TouchFixture = /^L03 touch candidate:/.test(line.text);
     if (
       state.field(editorInfoField, false)?.file?.path !== "Host-Probe.md" ||
-      !/^(?:- (?:\[ \] )?|\| )?L02 /.test(line.text)
+      (!l02Fixture && !l03TouchFixture)
     ) return null;
 
     const adjacent = value && value.to === inserted.from && value.enterArmed === false;
@@ -416,6 +418,7 @@ export function createL02BoundaryExtension(trace: Trace) {
       private readonly keydownCapture: (event: KeyboardEvent) => void;
       private readonly keydownBubble: (event: KeyboardEvent) => void;
       private readonly keyup: (event: KeyboardEvent) => void;
+      private readonly viewportChange: () => void;
 
       constructor(private readonly view: EditorView) {
         trace("l02.view-plugin-created", {
@@ -424,6 +427,8 @@ export function createL02BoundaryExtension(trace: Trace) {
         });
         this.panel = view.dom.ownerDocument.createElement("div");
         this.panel.className = "lipi-l02-candidates";
+        this.panel.setAttribute("role", "group");
+        this.panel.setAttribute("aria-label", "Lipi touch candidate viewport prototype");
         Object.assign(this.panel.style, {
           position: "fixed",
           zIndex: "9999",
@@ -435,7 +440,7 @@ export function createL02BoundaryExtension(trace: Trace) {
           boxShadow: "0 3px 14px #0004",
           font: "var(--font-ui-small)",
         });
-        view.dom.ownerDocument.body.append(this.panel);
+        view.dom.ownerDocument.body?.append(this.panel);
         trace("l02.candidate-panel-created", { attached: this.panel.isConnected });
         this.keydownCapture = (event) => {
           if (
@@ -486,9 +491,14 @@ export function createL02BoundaryExtension(trace: Trace) {
             this.view.dispatch({ effects: sessionEffect.of({ ...session, enterArmed: false }) });
           }
         };
+        this.viewportChange = () => this.render();
         view.dom.addEventListener("keydown", this.keydownCapture, true);
         view.dom.addEventListener("keydown", this.keydownBubble);
         view.dom.addEventListener("keyup", this.keyup);
+        const ownerWindow = view.dom.ownerDocument.defaultView;
+        ownerWindow?.visualViewport?.addEventListener("resize", this.viewportChange);
+        ownerWindow?.visualViewport?.addEventListener("scroll", this.viewportChange);
+        ownerWindow?.addEventListener("resize", this.viewportChange);
       }
 
       update(): void {
@@ -500,6 +510,10 @@ export function createL02BoundaryExtension(trace: Trace) {
         this.view.dom.removeEventListener("keydown", this.keydownCapture, true);
         this.view.dom.removeEventListener("keydown", this.keydownBubble);
         this.view.dom.removeEventListener("keyup", this.keyup);
+        const ownerWindow = this.view.dom.ownerDocument.defaultView;
+        ownerWindow?.visualViewport?.removeEventListener("resize", this.viewportChange);
+        ownerWindow?.visualViewport?.removeEventListener("scroll", this.viewportChange);
+        ownerWindow?.removeEventListener("resize", this.viewportChange);
         this.panel.remove();
       }
 
@@ -515,20 +529,27 @@ export function createL02BoundaryExtension(trace: Trace) {
           read: (view) => {
             const session = view.state.field(candidateSession);
             if (!session?.popupVisible) return null;
+            const ownerWindow = view.dom.ownerDocument.defaultView;
+            const touchMode = ownerWindow?.matchMedia?.("(pointer: coarse)").matches ?? false;
+            if (touchMode) return { session, coords: null, touchMode: true };
             try {
-              return { session, coords: view.coordsAtPos(session.to) };
+              return { session, coords: view.coordsAtPos(session.to), touchMode: false };
             } catch {
-              return { session, coords: null };
+              return { session, coords: null, touchMode: false };
             }
           },
           write: (measurement) => {
-            if (!measurement?.coords) {
+            if (!measurement || (!measurement.touchMode && !measurement.coords)) {
               this.panel.style.display = "none";
               trace("l02.candidate-panel-hidden", { reason: "missing-cursor-coordinates" });
               return;
             }
-            if (!this.panel.isConnected) this.view.dom.ownerDocument.body.append(this.panel);
+            if (!this.panel.isConnected) this.view.dom.ownerDocument.body?.append(this.panel);
             const { session, coords } = measurement;
+            const ownerDocument = this.view.dom.ownerDocument;
+            const ownerWindow = ownerDocument.defaultView;
+            const viewport = ownerWindow?.visualViewport;
+            const touchMode = measurement.touchMode;
             this.panel.replaceChildren();
             const options = session.raw.toLowerCase() === "namaste" ? CANDIDATES : [];
             options.forEach((candidate, index) => {
@@ -541,19 +562,56 @@ export function createL02BoundaryExtension(trace: Trace) {
               clearOrUpdate(this.view, session, { selected: CANDIDATES.length });
               trace("l02.preview-selection", { option: "keep-english" });
             });
-            const hide = document.createElement("button");
+            const hide = ownerDocument.createElement("button");
             hide.type = "button";
             hide.textContent = "Hide";
+            hide.setAttribute("aria-label", "Hide candidate previews");
             hide.addEventListener("mousedown", (event) => event.preventDefault());
+            hide.addEventListener("pointerdown", (event) => {
+              if (event.pointerType === "touch") event.preventDefault();
+            });
             hide.addEventListener("click", () => {
               clearOrUpdate(this.view, session, { popupVisible: false });
               trace("l02.popup", { visible: false });
             });
             this.panel.append(hide);
-            this.panel.style.left = `${coords.left}px`;
-            this.panel.style.top = `${coords.bottom + 4}px`;
             this.panel.style.display = "flex";
             this.panel.style.gap = "4px";
+            this.panel.style.flexWrap = "nowrap";
+            this.panel.style.overflowX = touchMode ? "auto" : "visible";
+            this.panel.style.maxWidth = touchMode ? "none" : "calc(100vw - 16px)";
+            if (touchMode) {
+              const left = viewport?.offsetLeft ?? 0;
+              const top = viewport?.offsetTop ?? 0;
+              const width = viewport?.width ?? ownerWindow?.innerWidth ?? 0;
+              const height = viewport?.height ?? ownerWindow?.innerHeight ?? 0;
+              this.panel.style.left = `${left}px`;
+              this.panel.style.top = `${Math.max(top, top + height - 68)}px`;
+              this.panel.style.width = `${width}px`;
+              this.panel.style.height = "68px";
+              this.panel.style.boxSizing = "border-box";
+              this.panel.style.alignItems = "center";
+              this.panel.style.paddingInline = "max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right))";
+              this.panel.style.paddingBlock = "8px";
+              this.panel.style.touchAction = "pan-x";
+              trace("l03.touch-candidate-viewport", {
+                anchoredTo: "visual-viewport-bottom",
+                visualViewportAvailable: Boolean(viewport),
+                viewportWidth: Math.round(width),
+                viewportHeight: Math.round(height),
+                viewportOffsetLeft: Math.round(left),
+                viewportOffsetTop: Math.round(top),
+                controlCount: this.panel.querySelectorAll("button").length,
+                minimumControlHeightPx: 48,
+              });
+            } else {
+              this.panel.style.left = `${measurement.coords!.left}px`;
+              this.panel.style.top = `${measurement.coords!.bottom + 4}px`;
+              this.panel.style.width = "max-content";
+              this.panel.style.height = "auto";
+              this.panel.style.paddingInline = "6px";
+              this.panel.style.paddingBlock = "6px";
+            }
             trace("l02.candidate-panel-rendered", {
               visible: this.panel.isConnected && this.panel.style.display !== "none",
               buttonCount: this.panel.querySelectorAll("button").length,
@@ -564,14 +622,19 @@ export function createL02BoundaryExtension(trace: Trace) {
       }
 
       private addButton(label: string, selected: boolean, onClick: () => void): void {
-        const button = document.createElement("button");
+        const button = this.view.dom.ownerDocument.createElement("button");
         button.type = "button";
         button.textContent = label;
         button.setAttribute("aria-pressed", String(selected));
         button.style.border = selected ? "2px solid var(--interactive-accent)" : "1px solid var(--background-modifier-border)";
         button.style.borderRadius = "5px";
-        button.style.padding = "4px 8px";
+        button.style.padding = "4px 10px";
+        button.style.minHeight = "48px";
+        button.style.flex = "0 0 auto";
         button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("pointerdown", (event) => {
+          if (event.pointerType === "touch") event.preventDefault();
+        });
         button.addEventListener("click", onClick);
         this.panel.append(button);
       }

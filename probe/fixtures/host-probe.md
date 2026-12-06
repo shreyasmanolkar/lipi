@@ -40,6 +40,18 @@ L02 multi B: |
 
 Space with the second candidate expects `L02 space: नमस्कार |`; comma with the first candidate expects `L02 punctuation: नमस्ते,|`; Keep English plus Space expects `L02 literal: namaste |`.
 
+## L03 native composition and mobile input
+
+Run every native-input scenario once on a raw line and once on its fallback pair. Use only synthetic text. The probe records event names, ordering, event classifications, and UTF-16 lengths; it never records inserted text.
+
+L03 raw Latin: |
+L03 fallback Latin: |
+L03 raw native IME: |
+L03 fallback native IME: |
+L03 raw replacements: |
+L03 fallback replacements: |
+L03 touch candidate: |
+
 ## Split and mode ownership
 
 Open this same note in Source mode, Live Preview, a second split, a same-note split, and a popout. Use the probe snapshot command after each focus change.
