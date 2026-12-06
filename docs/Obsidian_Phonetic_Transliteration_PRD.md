@@ -1,6 +1,6 @@
 # PRD: Phonetic Typing for Obsidian
 
-**Version:** 1.1 · **Date:** 6 December 2026 · **Status:** Proposed implementation baseline  
+**Version:** 1.1 · **Date:** 6 December 2026 · **Status:** Proposed implementation baseline\
 **Working name:** Phonetic Typing · **Proposed plugin ID:** `phonetic-typing` (availability must be checked before directory submission)  
 **Audience:** Product, TypeScript engineering, language reviewers, QA, community maintainers.
 
@@ -312,7 +312,7 @@ Google’s published Transliterate documentation is labeled deprecated. The exis
 
 Any future adapter MUST preserve these guarantees.
 
-- Compute and display offline candidates before offering cloud lookup for the current eligible token. Typing, preview and boundary commits continue immediately while a requested lookup is pending.
+- Evaluate offline candidates first. Offer cloud lookup only for the current eligible token when there are unused candidate slots and candidate navigation has yet to begin. Typing, preview and boundary commits continue immediately while a requested lookup is pending.
 - After provider-specific opt-in, a “Get online suggestions” action sends only the current Roman token and language for eligible tokens of at least two characters. Typing and low confidence never trigger a request. Consent UI must show a concrete example payload and disclose that even individual tokens may be sensitive.
 - At most one active request per view, four per plugin session, and four new requests per second per session; coalesce identical concurrent keys. Reject input above 64 code points. Use a 1,200 ms logical deadline. No retry of typed tokens automatically.
 - Cache memory-only LRU: ≤500 entries and ≤2 MiB, 15-minute TTL, keyed by provider/config version, language and exact token. Clear on disable, provider change and unload. No persistent network queue or disk token cache.
@@ -539,7 +539,7 @@ One person may hold several roles; native-language acceptance must still be perf
 | AT-12 | Mobile software/hardware keyboard and touch | Same commit/literal safety; usable control without desktop status bar |
 | AT-13 | Long document/token and replay stress | Budget met; memory bounded; exact text retained when degraded |
 | AT-14 | Plugin disabled/unloaded during activity | Normal editor restored; pending work cannot dispatch; no raw-text loss |
-| AT-15 | Fresh install and upgrade without cloud consent, with networking blocked | Zero plugin-originated requests during setup, pack initialization, typing and unload. All advertised packs support previews, commits and recovery with bundled assets. |
+| AT-15 | Fresh install and upgrade without cloud consent, with networking available and blocked | Zero plugin-originated requests during setup, pack initialization, typing and unload. With networking blocked, all advertised packs support previews, commits and recovery with bundled assets. |
 | AT-16 | Theme, zoom, screen reader and keyboard-only | Popup stays anchored; selection announced; no focus trap |
 
 Corpus plan per language: 1,000 held-out common tokens; 300 variant/ambiguous spellings; 100 mixed prose/code lines; 100 names/English literals/unknown words. Keep common accuracy, variant accuracy and unknown-word preservation separate. Two native reviewers adjudicate disputed expected candidates. Benchmark fuzzy input as actually typed, not only formal ITRANS strings. Report correction rate and Latin fallback rate alongside top-k accuracy so abstention cannot inflate quality claims.
