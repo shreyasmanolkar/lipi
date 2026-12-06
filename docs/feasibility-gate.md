@@ -1,6 +1,6 @@
 # L06 · Feasibility gate review
 
-**Status as of 2026-12-07** · Open. L02 and L04 provide desktop feasibility evidence. L03 and L05 remain entry gates for L07 under [PRD §2.2](Obsidian_Phonetic_Transliteration_PRD.md#22-planning-estimate-and-sequencing) and [§6.6](Obsidian_Phonetic_Transliteration_PRD.md#66-decisions-fixed-and-gates-remaining).
+**Status as of 2026-12-07** · Open. L02 and L04 provide desktop feasibility evidence. The approved exception permits the desktop scaffold (L07) to close while L06 is open. L03 physical mobile input and L05 native language corpus review remain release gates under [PRD §6.6](Obsidian_Phonetic_Transliteration_PRD.md#66-decisions-fixed-and-gates-remaining).
 
 ## Implementation decisions
 
@@ -18,10 +18,10 @@
 - **L03** — Run the existing raw, fallback and touch probes on physical iOS and Android with software and hardware keyboards. Record exact host, OS, device, keyboard and editor mode. Compare native Indic and Latin composition, dead keys, autocorrect, replacements, dictation, Enter and Backspace. Verify exact final text, first fresh input resumption without a second transform, and touch selection above the keyboard without losing the caret. Accept or revise the provisional guard from those traces. [Device ledger](../probe/L03-RESULTS.md#physical-device-run-ledger)
 - **L05** — Confirm a primary and independent reviewer for each language, record their pilot judgments and adjudication, finalize the independent evaluation sets and record source clearance or a cleared replacement route. Preserve the source-to-row ledger and keep derived assets out of release builds until cleared. [Review ownership](corpus-plan.md#review-ownership-and-pilot) · [Clearance routes](corpus-plan.md#open-gates-and-routes)
 
-Reopen this review when those results are recorded. Any change that moves a prerequisite beyond the feasibility gate or reduces the supported platform or language scope requires explicit approval and an update to the PRD and checklist before L07 starts.
+Reopen this review when those results are recorded. Any change that moves a prerequisite beyond the feasibility gate or reduces the supported platform or language scope requires explicit approval and an update to the PRD and checklist before the affected work proceeds.
 
 ## Production verification
 
-- L07, L15, L20 and L23 must exercise the production bundle and real CM6 history, including list/task/table continuation, the Live Preview cell relay, exact text and caret through Undo/Redo, completion arbitration, literal fallback and unload. Recheck the intermediate Live Preview table caret variance observed on API 1.13.7.
+- L15, L20 and L23 must exercise the production bundle and real CM6 history, including list/task/table continuation, the Live Preview cell relay, exact text and caret through Undo/Redo, completion arbitration, literal fallback and unload. Recheck the intermediate Live Preview table caret variance observed on API 1.13.7.
 - L24 must cover minimum and latest stable desktop hosts on Windows, macOS and Linux, and supported iOS/iPadOS and Android device classes. Run Source and Live Preview, split/popout where applicable, Vim on/off, native IMEs and keyboard variants, touch viewport, themes, zoom, accessibility, and Templater/Dataview/Linter separately and together. Verify Vim first Esc, replay, counts, runtime toggling and unsupported-state pass-through. Extend the adapter version range only after testing each proposed addition.
 - L25 and L26 retain the installed-build offline, zero-request and performance checks, and the independent four-language accuracy, correction and Latin-preservation thresholds. [Implementation checklist](implementation-list.md)

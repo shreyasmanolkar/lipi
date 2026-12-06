@@ -560,6 +560,8 @@ The bundled offline engine is the release baseline for all four MVP language pro
 
 Before production implementation proceeds beyond week 2, engineering must demonstrate the host Enter/history integration, safe Vim mode adapter, real mobile input/composition sequence, minimum host-version choice and licensed four-language corpus plan. These are named engineering gates with concrete evidence, not unspecified product placeholders. If a gate fails, document the result and revise scope before claiming support.
 
+The approved desktop scaffold exception permits L07 to close with desktop build and lifecycle evidence while L06 remains open. The exception applies only to L07. Physical mobile input and composition evidence and native language corpus review remain release requirements.
+
 The [L06 feasibility review](feasibility-gate.md) records the implementation decisions, outstanding sign-off evidence and production verification.
 
 ## 7. References and evidence notes
