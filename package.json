@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "pnpm run typecheck && esbuild main.ts --bundle --format=cjs --target=es2021 --external:obsidian --external:@codemirror/view --outfile=main.js",
-    "probe:build": "pnpm run typecheck && node probe/build.mjs"
+    "probe:build": "pnpm run typecheck && node probe/build.mjs",
+    "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs"
   },
   "devDependencies": {
     "@codemirror/commands": "6.8.1",
