@@ -21,12 +21,12 @@ Track hashes, attribution, source rows, NFC forms, Roman variants, reviewer deci
 
 ## Consequences and risks
 
-The published Dakshina coverage is numerically sufficient: 25,000 train types per language and mean Romanization entries/type of 1.8 Hindi, 2.3 Marathi, 2.7 Tamil and 3.8 Bengali. The planned 5,000 common forms represent one fifth of each train inventory, before filtering and review. The aggregate archive is 2,008,340,480 bytes. GCS metadata supplied an MD5 and CRC32C, but no archive was downloaded and no local SHA-256 or row audit exists.
+The official archive matched the publisher’s MD5. The [archive audit](../../../../docs/dakshina-audit.md) records local SHA-256 hashes, eligible rows and exact overlap counts. The remaining candidate pool supports planning for 5,000 reviewed common forms per language. Native reviewers still need to measure how much of that pool qualifies.
 
 Data assets may need a separate CC BY-SA license notice from the MIT code. The independent reviewers for all four packs are currently unassigned, so the task remains open. Source overlap and Wikipedia record rights require explicit per-row handling before redistribution.
 
 ## Verification
 
 - Research checked on 2026-12-07 against official Dakshina, Aksharantar and AI4Bharat sources; source links and known terms are recorded in [the L05 corpus plan](../../../../docs/corpus-plan.md).
-- The 100-form pilot, local file hashes, extracted row counts, cross-source leakage audit and named reviewer sign-off remain acceptance criteria, not completed work.
+- The archive and all 12 extracted lexicons were hashed locally. The audit measured within-source exact split overlap. The native pilot, overlap with any additional sources and named reviewer sign-off remain open.
 - No source archives or personal typing data were added to the repository.
