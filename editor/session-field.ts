@@ -1,0 +1,246 @@
+import type { ChangeDesc, EditorState, Text, Transaction } from "@codemirror/state";
+import { StateEffect, StateField } from "./cm-state.ts";
+import type { NativeLanguage, PluginSettings } from "../settings.ts";
+
+export interface EditorMode {
+  readonly enabled: boolean;
+  readonly language: NativeLanguage;
+}
+
+interface RawRange {
+  readonly from: number;
+  readonly to: number;
+  readonly raw: string;
+}
+
+export interface SessionStamp extends RawRange {
+  readonly editor: symbol;
+  readonly revision: number;
+  readonly language: NativeLanguage;
+}
+
+export interface RecoveryRecord extends RawRange {
+  readonly converted: string;
+  readonly cursor: number;
+}
+
+type Phase =
+  | { readonly phase: "EN" | "Ready" }
+  | { readonly phase: "Paused"; readonly reason: string }
+  | { readonly phase: "Collecting"; readonly token: RawRange; readonly candidateId: string | null }
+  | { readonly phase: "Literal"; readonly token: RawRange };
+
+type Session = Phase & {
+  readonly mode: EditorMode;
+  readonly editor: symbol;
+  readonly file: object | null;
+  readonly revision: number;
+  readonly pauseReason: string | null;
+  readonly literalNext: boolean;
+  readonly recovery: RecoveryRecord | null;
+};
+
+export const setEditorMode = StateEffect.define<EditorMode>();
+export const cancelSession = StateEffect.define<null>();
+export const pauseSession = StateEffect.define<string | null>();
+// The input owner attaches this only to validated typing or backward deletion.
+export const sessionInput = StateEffect.define<OwnedInput>();
+export const keepLiteral = StateEffect.define<SessionStamp>();
+export const keepNextLiteral = StateEffect.define<null>();
+export const selectCandidate = StateEffect.define<{ stamp: SessionStamp; id: string | null }>();
+// Recovery coordinates describe the document after the conversion transaction.
+export const recordConversion = StateEffect.define<{ stamp: SessionStamp; record: RecoveryRecord }>();
+
+export function defaultMode(settings: PluginSettings): EditorMode {
+  return { enabled: settings.newPaneMode === "native", language: settings.defaultLanguage };
+}
+
+export function allowedMode(mode: EditorMode, settings: PluginSettings): EditorMode {
+  return settings.enabledLanguages.includes(mode.language)
+    ? mode
+    : { enabled: false, language: settings.defaultLanguage };
+}
+
+export function tokenLength(raw: string): number {
+  return Array.from(raw).length;
+}
+
+function idle(session: Session): Session {
+  // Build from common fields so dropped tokens and candidate IDs are released.
+  const { mode, editor, file, revision, pauseReason, literalNext, recovery } = session;
+  const common = { mode, editor, file, revision, pauseReason, literalNext, recovery };
+  if (!mode.enabled) return { ...common, phase: "EN" };
+  if (pauseReason !== null) return { ...common, phase: "Paused", reason: pauseReason };
+  return { ...common, phase: "Ready" };
+}
+
+export function sessionStamp(session: Session): SessionStamp | null {
+  if (session.phase !== "Collecting") return null;
+  return { ...session.token, editor: session.editor, revision: session.revision, language: session.mode.language };
+}
+
+function matches(session: Session, stamp: SessionStamp): boolean {
+  return session.phase === "Collecting" &&
+    session.editor === stamp.editor && session.revision === stamp.revision &&
+    session.mode.language === stamp.language && session.token.raw === stamp.raw &&
+    session.token.from === stamp.from && session.token.to === stamp.to;
+}
+
+function exactText(doc: Text, from: number, to: number, text: string): boolean {
+  return Number.isInteger(from) && Number.isInteger(to) && from >= 0 &&
+    to <= doc.length && to - from === text.length && from < to &&
+    doc.sliceString(from, to) === text;
+}
+
+function mapRange(range: { from: number; to: number }, changes: ChangeDesc) {
+  let touched = false;
+  changes.iterChangedRanges((from, to) => {
+    if (from < range.to && to > range.from) touched = true;
+  });
+  if (touched) return null;
+  return { from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) };
+}
+
+function replacedToken(tr: Transaction, token: RawRange, record: RecoveryRecord): boolean {
+  let replaced = false;
+  tr.changes.iterChangedRanges((from, to, fromNew, toNew) => {
+    if (from === token.from && to >= token.to && fromNew === record.from && toNew >= record.to) {
+      replaced = true;
+    }
+  });
+  return replaced && exactText(tr.newDoc, record.from, record.to, record.converted);
+}
+
+function wordNeighbor(doc: Text, from: number, to = from): boolean {
+  const left = doc.sliceString(Math.max(0, from - 2), from);
+  const right = doc.sliceString(to, to + 2);
+  return /[\p{L}\p{M}\p{N}_]$/u.test(left) || /^[\p{L}\p{M}\p{N}_]/u.test(right);
+}
+
+type OwnedInput = "letter" | "backspace";
+
+function updateToken(tr: Transaction, existing: RawRange | null, input: OwnedInput | undefined): RawRange | null {
+  const cursor = tr.newSelection.main.head;
+  if (input && tr.startState.selection.ranges.length === 1 && tr.startState.selection.main.empty) {
+    const oldCursor = tr.startState.selection.main.head;
+    let token: RawRange | null = null;
+    let count = 0;
+    tr.changes.iterChanges((from, to, fromNew, toNew, inserted) => {
+      count += 1;
+      if (input === "letter" && from === to && from === oldCursor && cursor === toNew) {
+        const letters = inserted.toString();
+        if (!letters || /[^A-Za-z]/.test(letters)) return;
+        if (existing && from === existing.to) {
+          token = { from: existing.from, to: toNew, raw: existing.raw + letters };
+        } else if (!existing && !wordNeighbor(tr.startState.doc, from)) {
+          token = { from: fromNew, to: toNew, raw: letters };
+        }
+      }
+      if (input === "backspace" && existing && to === existing.to && to === oldCursor &&
+          from > existing.from && from < to && fromNew === toNew && cursor === toNew) {
+        token = { from: existing.from, to: toNew, raw: existing.raw.slice(0, from - existing.from) };
+      }
+    });
+    if (count === 1 && token) return token;
+  }
+  if (!existing) return null;
+  const mapped = mapRange(existing, tr.changes);
+  if (!mapped || cursor !== mapped.to || wordNeighbor(tr.newDoc, mapped.from, mapped.to)) return null;
+  return exactText(tr.newDoc, mapped.from, mapped.to, existing.raw) ? { ...existing, ...mapped } : null;
+}
+
+export function createSessionField(
+  initialMode: () => EditorMode,
+  modeForFileChange: () => EditorMode,
+  fileOf: (state: EditorState) => object | null,
+) {
+  return StateField.define<Session>({
+    create: (state) => idle({
+      phase: "EN", mode: initialMode(), editor: Symbol(), file: fileOf(state),
+      revision: 0, pauseReason: null, literalNext: false, recovery: null,
+    }),
+    update(previous, tr) {
+      const file = fileOf(tr.startState);
+      let session = previous;
+      let cancel = file !== previous.file || tr.isUserEvent("undo") || tr.isUserEvent("redo");
+      if (file !== previous.file) {
+        session = { ...session, file, mode: modeForFileChange(), pauseReason: null };
+      }
+
+      let input: OwnedInput | undefined;
+      for (const effect of tr.effects) {
+        if (effect.is(cancelSession)) cancel = true;
+        if (effect.is(setEditorMode)) {
+          session = { ...session, mode: effect.value };
+          cancel = true;
+        }
+        if (effect.is(pauseSession) && effect.value !== session.pauseReason) {
+          session = { ...session, pauseReason: effect.value };
+          cancel = true;
+        }
+        if (effect.is(sessionInput)) input = effect.value;
+      }
+
+      const selection = tr.newSelection;
+      if (cancel || selection.ranges.length !== 1 || !selection.main.empty) {
+        const cleared = idle({ ...session, revision: session.revision + 1, recovery: null, literalNext: false });
+        if (cleared.phase === "Ready" && (selection.ranges.length !== 1 || !selection.main.empty)) {
+          return { ...cleared, phase: "Paused", reason: "selection" };
+        }
+        return cleared;
+      }
+      if (session.phase === "Paused" && session.reason === "selection") session = idle(session);
+      if (session.phase === "EN" || session.phase === "Paused") return session;
+
+      const cursor = selection.main.head;
+      const oldCursor = tr.startState.selection.main.head;
+      const moved = cursor !== tr.changes.mapPos(oldCursor);
+      let recovery = session.recovery;
+      let literalNext = session.literalNext && (!moved || tr.docChanged);
+      if (recovery && (tr.docChanged || tr.selection)) {
+        const mapped = mapRange(recovery, tr.changes);
+        const expected = tr.changes.mapPos(recovery.cursor);
+        const backspace = input === "backspace" || tr.isUserEvent("delete.backward");
+        recovery = mapped && exactText(tr.newDoc, mapped.from, mapped.to, recovery.converted) &&
+          (cursor === expected || (backspace && cursor === mapped.to && oldCursor === recovery.cursor))
+          ? { ...recovery, ...mapped, cursor }
+          : null;
+      }
+
+      for (const effect of tr.effects) {
+        if (effect.is(keepNextLiteral)) literalNext = true;
+        if (effect.is(recordConversion) && tr.docChanged && matches(session, effect.value.stamp)) {
+          const record = effect.value.record;
+          if (record.raw === effect.value.stamp.raw && record.cursor === cursor && cursor >= record.to &&
+              replacedToken(tr, effect.value.stamp, record)) {
+            return idle({ ...session, revision: session.revision + 1, recovery: record, literalNext });
+          }
+        }
+      }
+
+      if (tr.docChanged) {
+        const existing = session.phase === "Collecting" || session.phase === "Literal" ? session.token : null;
+        const token = updateToken(tr, existing, input);
+        const next = idle({ ...session, revision: session.revision + 1, recovery, literalNext: token ? false : literalNext });
+        if (!token || !exactText(tr.newDoc, token.from, token.to, token.raw)) return next;
+        return session.phase === "Literal" || session.literalNext || tokenLength(token.raw) > 64
+          ? { ...next, phase: "Literal", token }
+          : { ...next, phase: "Collecting", token, candidateId: null };
+      }
+
+      if (moved) return idle({ ...session, revision: session.revision + 1, recovery, literalNext });
+      if (recovery !== session.recovery || literalNext !== session.literalNext) {
+        session = { ...session, recovery, literalNext };
+      }
+      for (const effect of tr.effects) {
+        if (effect.is(keepLiteral) && matches(session, effect.value) && session.phase === "Collecting") {
+          return { ...idle({ ...session, revision: session.revision + 1 }), phase: "Literal", token: session.token };
+        }
+        if (effect.is(selectCandidate) && matches(session, effect.value.stamp) && session.phase === "Collecting") {
+          session = { ...session, candidateId: effect.value.id };
+        }
+      }
+      return session;
+    },
+  });
+}
