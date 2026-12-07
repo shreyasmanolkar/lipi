@@ -15,6 +15,7 @@
     "pack:compile": "node scripts/packs/compile.mjs",
     "pack:check-l13": "node scripts/packs/check-l13-packs.mjs",
     "pack:check-l17": "node scripts/packs/check-l17-pack.mjs",
+    "pack:check-l18": "node scripts/packs/check-l18-pack.mjs",
     "pack:freeze": "node scripts/packs/freeze.mjs",
     "pack:freeze-validation": "node scripts/packs/freeze-validation.mjs",
     "pack:predict-validation": "node --experimental-strip-types scripts/packs/predict-validation.mjs",
