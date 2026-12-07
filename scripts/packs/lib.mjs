@@ -408,7 +408,7 @@ export function compilePack(input) {
   }));
   const aliasCount = pack.entries.reduce((sum, entry) => sum + entry.aliases.length, 0);
   const variantAliases = Object.fromEntries(
-    ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta'].map((type) => [
+    ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta', 'gemination', 'aspiration'].map((type) => [
       type,
       pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.variantType === type).length, 0),
     ]),
@@ -494,6 +494,121 @@ export function reportL13PackReadiness(packInput, { minimumCommonForms = 5000 } 
       for (const [type, variantCheck] of Object.entries(check)) if (!variantCheck.passed) failures.push(`missing reviewed ${type} alias case`);
     } else if (key === 'reviewedPrdStarterExample') {
       if (!check.passed) failures.push(`missing reviewed PRD starter example ${check.input} → ${check.native}`);
+    } else if (!check.passed) failures.push(`${key} has ${check.actual}; requires ${check.required}`);
+  }
+  return {
+    schemaVersion: 1,
+    language: pack.language,
+    packId: pack.id,
+    packVersion: pack.packVersion,
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    counts,
+    coverage,
+    ready: failures.length === 0,
+    failures,
+  };
+}
+
+function validateTamilOrthographyFixtures(input) {
+  const fixtures = record(input, 'Tamil orthography fixtures');
+  exactKeys(fixtures, ['schemaVersion', 'id', 'language', 'sources', 'reviewers', 'fixtures'], 'Tamil orthography fixtures');
+  if (fixtures.schemaVersion !== 1) fail('Tamil orthography fixtures.schemaVersion must be 1');
+  string(fixtures.id, 'Tamil orthography fixtures.id');
+  if (fixtures.language !== 'ta') fail('Tamil orthography fixtures.language must be ta');
+  const sourceIds = validateSources(fixtures.sources, 'Tamil orthography fixtures.sources');
+  const reviewerById = validateReviewers(fixtures.reviewers, 'ta', 'Tamil orthography fixtures.reviewers');
+  const items = array(fixtures.fixtures, 'Tamil orthography fixtures.fixtures', { min: 1 });
+  uniqueBy(items, (item) => item.id, 'Tamil orthography fixtures.fixtures');
+
+  const punctuation = (value) => [...value].filter((character) => /\p{P}/u.test(character)).join('');
+  const counts = { unicodeSpelling: 0, punctuation: 0 };
+  for (const [index, itemValue] of items.entries()) {
+    const item = record(itemValue, `Tamil orthography fixtures.fixtures[${index}]`);
+    exactKeys(item, ['id', 'kind', 'input', 'expected', 'provenance', 'review'], `Tamil orthography fixtures.fixtures[${index}]`);
+    string(item.id, `Tamil orthography fixtures.fixtures[${index}].id`);
+    const inputText = string(item.input, `Tamil orthography fixtures.fixtures[${index}].input`);
+    const expected = string(item.expected, `Tamil orthography fixtures.fixtures[${index}].expected`);
+    validateProvenanceRefs(item.provenance, sourceIds, `Tamil orthography fixtures.fixtures[${index}].provenance`);
+    validateReview(item.review, reviewerById, `Tamil orthography fixtures.fixtures[${index}].review`);
+    const approvals = item.review.reviewers.filter((decision) => decision.decision === 'approve').length;
+    if (approvals < 2) fail(`Tamil orthography fixture ${item.id} needs approval from two proficient reviewers`);
+
+    if (item.kind === 'unicode-spelling') {
+      normalizedNative(expected, `Tamil orthography fixture ${item.id}.expected`, 'ta');
+      normalizedNative(inputText.normalize('NFC'), `Tamil orthography fixture ${item.id}.input`, 'ta');
+      if (inputText.normalize('NFC') !== expected) fail(`Tamil orthography fixture ${item.id} input and expected must be canonically equivalent`);
+      counts.unicodeSpelling += 1;
+    } else if (item.kind === 'punctuation') {
+      if (!/[A-Za-z]/.test(inputText)) fail(`Tamil punctuation fixture ${item.id}.input must include a Roman token`);
+      const tamilText = [...expected].filter((character) => /\p{Script_Extensions=Tamil}/u.test(character) || /\p{M}/u.test(character)).join('');
+      normalizedNative(tamilText, `Tamil punctuation fixture ${item.id}.expected`, 'ta');
+      for (const character of expected) {
+        if (!/\p{Script_Extensions=Tamil}/u.test(character) && !/\p{M}/u.test(character) && !/\p{P}/u.test(character) && !/\s/u.test(character) && !/[\u200c\u200d]/u.test(character)) {
+          fail(`Tamil punctuation fixture ${item.id}.expected contains non-Tamil text`);
+        }
+      }
+      const inputPunctuation = punctuation(inputText);
+      if (!inputPunctuation || punctuation(expected) !== inputPunctuation) {
+        fail(`Tamil punctuation fixture ${item.id} must preserve its punctuation sequence exactly`);
+      }
+      counts.punctuation += 1;
+    } else {
+      fail(`Tamil orthography fixture ${item.id}.kind must be unicode-spelling or punctuation`);
+    }
+  }
+  if (!counts.unicodeSpelling) fail('Tamil orthography fixtures need at least one unicode-spelling fixture');
+  if (!counts.punctuation) fail('Tamil orthography fixtures need at least one punctuation fixture');
+  return { id: fixtures.id, counts, reviewers: reviewerById.size, fixtureCount: items.length };
+}
+
+export function reportL17PackReadiness(packInput, fixturesInput, l13Readiness, { minimumCommonForms = 5000 } = {}) {
+  integer(minimumCommonForms, 'minimumCommonForms', 1);
+  const compiled = compilePack(packInput);
+  const { pack, manifest } = compiled;
+  if (pack.language !== 'ta') fail(`L17 readiness supports Tamil only, not ${pack.language}`);
+  const fixtures = validateTamilOrthographyFixtures(fixturesInput);
+  const counts = manifest.counts;
+  const ambiguousConsonantKeys = new Set();
+  const targetsByAlias = new Map();
+  for (const entry of pack.entries) {
+    for (const alias of entry.aliases) {
+      if (alias.ambiguity !== 'ambiguous' || alias.variantType !== 'consonant-distinction') continue;
+      const targets = targetsByAlias.get(alias.normalizedKey) ?? new Set();
+      targets.add(entry.native);
+      targetsByAlias.set(alias.normalizedKey, targets);
+    }
+  }
+  for (const [key, targets] of targetsByAlias) if (targets.size > 1) ambiguousConsonantKeys.add(key);
+  const l13Passed = l13Readiness?.schemaVersion === 1
+    && l13Readiness.ready === true
+    && l13Readiness.packs?.hi?.ready === true
+    && l13Readiness.packs?.mr?.ready === true
+    && l13Readiness.separatePackIdentities?.passed === true
+    && l13Readiness.separateRankingPolicies?.passed === true;
+
+  const coverage = {
+    l13Prerequisite: { required: 'passed Hindi and Marathi readiness report', passed: l13Passed },
+    minimumReviewedCommonForms: { required: minimumCommonForms, actual: counts.commonForms, passed: counts.commonForms >= minimumCommonForms },
+    proficientReviewers: { required: 2, actual: pack.reviewers.length, reviewerIds: pack.reviewers.map((item) => item.id), passed: pack.reviewers.length >= 2 },
+    naturalRomanVariation: { required: 1, actual: counts.entriesWithNaturalRomanVariants, passed: counts.entriesWithNaturalRomanVariants >= 1 },
+    geminationAliases: { required: 1, actual: counts.variantAliases.gemination, passed: counts.variantAliases.gemination >= 1 },
+    vowelLengthAliases: { required: 1, actual: counts.variantAliases['vowel-length'], passed: counts.variantAliases['vowel-length'] >= 1 },
+    consonantDistinctionAliases: { required: 1, actual: counts.variantAliases['consonant-distinction'], passed: counts.variantAliases['consonant-distinction'] >= 1 },
+    lexicalConsonantAmbiguity: { required: 1, actual: ambiguousConsonantKeys.size, passed: ambiguousConsonantKeys.size >= 1 },
+    reviewedOrthographyFixtures: {
+      id: fixtures.id,
+      unicodeSpelling: fixtures.counts.unicodeSpelling,
+      punctuation: fixtures.counts.punctuation,
+      requiredEach: 1,
+      passed: fixtures.counts.unicodeSpelling >= 1 && fixtures.counts.punctuation >= 1,
+    },
+  };
+  const failures = [];
+  for (const [key, check] of Object.entries(coverage)) {
+    if (key === 'l13Prerequisite') {
+      if (!check.passed) failures.push('L13 Hindi/Marathi readiness prerequisite is not complete');
+    } else if (key === 'reviewedOrthographyFixtures') {
+      if (!check.passed) failures.push('missing reviewed Tamil Unicode spelling or punctuation fixtures');
     } else if (!check.passed) failures.push(`${key} has ${check.actual}; requires ${check.required}`);
   }
   return {

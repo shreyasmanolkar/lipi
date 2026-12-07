@@ -12,6 +12,7 @@ import {
   freezeManifest,
   freezeValidationManifest,
   predictionPackMetadata,
+  reportL17PackReadiness,
   reportL13PackReadiness,
 } from '../../scripts/packs/lib.mjs';
 
@@ -125,6 +126,62 @@ function buildL13ReadyPack(language) {
     }],
   });
   return pack;
+}
+
+function buildL17ReadyPack() {
+  const pack = buildPack();
+  pack.id = 'ta-synthetic-review-ready';
+  pack.language = 'ta';
+  const reviewers = [
+    { id: 'ta-reviewer-a', proficiency: 'proficient', languages: ['ta'] },
+    { id: 'ta-reviewer-b', proficiency: 'proficient', languages: ['ta'] },
+  ];
+  const review = { reviewers: reviewers.map((item) => ({ reviewerId: item.id, decision: 'approve', reviewedAt: '2026-12-07T00:00:00Z' })) };
+  const alias = (text, variantType, ambiguity = 'unambiguous') => ({
+    text,
+    normalizedKey: text,
+    naturalness: 'natural',
+    variantType,
+    ambiguity,
+    ...(ambiguity === 'ambiguous' ? { ambiguityGroup: 'synthetic-ta-collision' } : {}),
+    provenance: sourceRef(`ta-${text}`),
+    review: structuredClone(review),
+  });
+  pack.reviewers = reviewers;
+  pack.rankingPolicy.priors.review = structuredClone(review);
+  pack.entries = [
+    {
+      id: 'ta-synthetic-form-a',
+      native: 'கல்',
+      commonness: 'common',
+      provenance: sourceRef('ta-form-a'),
+      review: structuredClone(review),
+      aliases: [alias('kal', 'consonant-distinction', 'ambiguous'), alias('kall', 'gemination'), alias('kaal', 'vowel-length')],
+    },
+    {
+      id: 'ta-synthetic-form-b',
+      native: 'கால்',
+      commonness: 'common',
+      provenance: sourceRef('ta-form-b'),
+      review: structuredClone(review),
+      aliases: [alias('kal', 'consonant-distinction', 'ambiguous')],
+    },
+  ];
+  return { pack, reviewers, review };
+}
+
+function buildTamilFixtures(reviewers, review) {
+  return {
+    schemaVersion: 1,
+    id: 'ta-synthetic-orthography-fixtures',
+    language: 'ta',
+    sources: [source],
+    reviewers,
+    fixtures: [
+      { id: 'ta-unicode-synthetic', kind: 'unicode-spelling', input: 'தமிழ்', expected: 'தமிழ்', provenance: sourceRef('ta-unicode-fixture'), review: structuredClone(review) },
+      { id: 'ta-punctuation-synthetic', kind: 'punctuation', input: 'vanakkam,', expected: 'வணக்கம்,', provenance: sourceRef('ta-punctuation-fixture'), review: structuredClone(review) },
+    ],
+  };
 }
 
 function letters(index) {
@@ -411,6 +468,48 @@ test('L13 readiness requires reviewed volume, independent reviewers and orthogra
   assert.match(incomplete.failures.join(' '), /minimumReviewedCommonForms/);
   assert.match(incomplete.failures.join(' '), /proficientReviewers/);
   assert.match(incomplete.failures.join(' '), /vowel-length/);
+});
+
+test('L17 readiness requires Tamil variant coverage, lexical ambiguity and reviewed orthography fixtures', () => {
+  const { pack, reviewers, review } = buildL17ReadyPack();
+  const l13Readiness = {
+    schemaVersion: 1,
+    ready: true,
+    packs: { hi: { ready: true }, mr: { ready: true } },
+    separatePackIdentities: { passed: true },
+    separateRankingPolicies: { passed: true },
+  };
+  const report = reportL17PackReadiness(pack, buildTamilFixtures(reviewers, review), l13Readiness, { minimumCommonForms: 1 });
+  assert.equal(report.ready, true);
+  assert.equal(report.coverage.geminationAliases.actual, 1);
+  assert.equal(report.coverage.vowelLengthAliases.actual, 1);
+  assert.equal(report.coverage.lexicalConsonantAmbiguity.actual, 1);
+  assert.deepEqual(report.coverage.reviewedOrthographyFixtures, {
+    id: 'ta-synthetic-orthography-fixtures',
+    unicodeSpelling: 1,
+    punctuation: 1,
+    requiredEach: 1,
+    passed: true,
+  });
+
+  const missingPunctuation = buildTamilFixtures(reviewers, review);
+  missingPunctuation.fixtures = missingPunctuation.fixtures.filter((item) => item.kind !== 'punctuation');
+  assert.throws(() => reportL17PackReadiness(pack, missingPunctuation, l13Readiness, { minimumCommonForms: 1 }), /punctuation fixture/);
+
+  const latinInExpected = buildTamilFixtures(reviewers, review);
+  latinInExpected.fixtures[1].expected = 'helloவணக்கம்,';
+  assert.throws(() => reportL17PackReadiness(pack, latinInExpected, l13Readiness, { minimumCommonForms: 1 }), /non-Tamil text/);
+
+  const unresolvedConsonants = structuredClone(pack);
+  unresolvedConsonants.entries[0].aliases[0].variantType = 'gemination';
+  unresolvedConsonants.entries[1].aliases[0].variantType = 'gemination';
+  const blocked = reportL17PackReadiness(unresolvedConsonants, buildTamilFixtures(reviewers, review), l13Readiness, { minimumCommonForms: 1 });
+  assert.equal(blocked.ready, false);
+  assert.match(blocked.failures.join(' '), /lexicalConsonantAmbiguity/);
+
+  const l13Blocked = reportL17PackReadiness(pack, buildTamilFixtures(reviewers, review), { schemaVersion: 1, ready: false }, { minimumCommonForms: 1 });
+  assert.equal(l13Blocked.ready, false);
+  assert.match(l13Blocked.failures.join(' '), /L13 Hindi\/Marathi readiness prerequisite/);
 });
 
 test('batch evaluation assembles all four language reports without merging denominators', () => {
