@@ -1,13 +1,15 @@
 import type { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "./cm-view.ts";
 import { markdownContextField } from "./context.ts";
-import type { PluginSettings } from "../settings.ts";
+import type { NativeLanguage, PluginSettings } from "../settings.ts";
+import { editorIndicator, type EditorIndicator } from "../ui/editor-indicator.ts";
 import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
 import { editorSettingsChanged, editorSettingsExtension } from "./editor-settings.ts";
 import { typedInputExtension } from "./input-handler.ts";
 import { canRevertLastConversion, revertLastConversion } from "./commit-builder.ts";
 import { candidateTooltipExtension } from "./candidate-tooltip.ts";
+import { mobileControlsExtension } from "./mobile-controls.ts";
 import { vimModeGuardExtension, allowsTransliteration, vimModeForView } from "./vim-mode.ts";
 import {
   allowedMode,
@@ -20,6 +22,7 @@ import {
   sessionStamp,
   setEditorMode,
   type EditorMode,
+  type SessionState,
 } from "./session-field.ts";
 
 type SessionView = Pick<EditorView, "state" | "dispatch">;
@@ -38,10 +41,11 @@ export class EditorSessions {
   private disposed = false;
   private readonly ownership: EditorOwnership;
   private readonly hostApiVersion: string;
+  private onChange?: () => void;
   readonly field: ReturnType<typeof createSessionField>;
   readonly extension;
 
-  constructor(settings: PluginSettings, ownership: EditorOwnership, hostApiVersion = "", engine: LocalEngine = createLocalEngine()) {
+  constructor(settings: PluginSettings, ownership: EditorOwnership, hostApiVersion = "", engine: LocalEngine = createLocalEngine(), mobileControls = false) {
     this.settings = settings;
     this.ownership = ownership;
     this.hostApiVersion = hostApiVersion;
@@ -55,8 +59,21 @@ export class EditorSessions {
       vimModeGuardExtension(this.field, this.hostApiVersion),
       candidateTooltipExtension(this.field, this.hostApiVersion),
       typedInputExtension(this.field, engine, this.hostApiVersion),
+      ...(mobileControls ? [mobileControlsExtension(this.field, {
+        enabledLanguages: () => this.settings.enabledLanguages,
+        indicator: editorIndicator,
+        toggle: (view) => this.toggleActive(view),
+        setEnglish: (view) => this.setEnglishActive(view),
+        setLanguage: (view, language) => this.setLanguageActive(language, view),
+      })] : []),
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
-      ViewPlugin.define((view) => ({ destroy: this.register(view) })),
+      ViewPlugin.define((view) => {
+        const unregister = this.register(view);
+        return {
+          update: () => this.onChange?.(),
+          destroy: unregister,
+        };
+      }),
     ];
   }
 
@@ -65,25 +82,85 @@ export class EditorSessions {
     return () => { this.views.delete(view); };
   }
 
-  private activeView(): SessionView | undefined {
+  private activeView(expected?: SessionView): SessionView | undefined {
     const active = this.ownership.activeEditor();
     if (!active) return undefined;
-    return [...this.views].find((view) => this.ownership.editorOf(view.state) === active);
+    const eligible = (view: SessionView) => this.ownership.editorOf(view.state) === active && !view.state.readOnly;
+    if (expected) return this.views.has(expected) && eligible(expected) ? expected : undefined;
+    return [...this.views].find(eligible);
   }
 
-  private activeSessionView(): SessionView | undefined {
+  private activeSessionView(expected?: SessionView): SessionView | undefined {
     this.syncFiles();
-    return this.activeView();
+    return this.activeView(expected);
   }
 
-  canKeepEnglishActive(): boolean {
+  setOnChange(callback: (() => void) | undefined): void {
+    this.onChange = callback;
+  }
+
+  activeIndicator(expected?: SessionView): EditorIndicator | null {
+    // This runs from a CM6 update callback, so it must never call syncFiles() and
+    // dispatch a nested transaction while the view is still updating.
+    const view = this.activeView(expected);
+    const session = view?.state.field(this.field, false);
+    return view && session ? editorIndicator(view.state, session) : null;
+  }
+
+  activeMode(expected?: SessionView): EditorMode | null {
+    const session = this.activeSessionView(expected)?.state.field(this.field, false);
+    return session ? { ...session.mode } : null;
+  }
+
+  activeOwnerDocument(): Document | null {
     const view = this.activeSessionView();
+    return view ? (view as EditorView).dom.ownerDocument : null;
+  }
+
+  canToggleActive(expected?: SessionView): boolean {
+    return this.activeSessionView(expected) !== undefined;
+  }
+
+  toggleActive(expected?: SessionView): boolean {
+    const mode = this.activeMode(expected);
+    return mode ? this.setActiveMode({ ...mode, enabled: !mode.enabled }, expected) : false;
+  }
+
+  setEnglishActive(expected?: SessionView): boolean {
+    const mode = this.activeMode(expected);
+    return mode ? this.setActiveMode({ ...mode, enabled: false }, expected) : false;
+  }
+
+  canSetLanguageActive(language: NativeLanguage, expected?: SessionView): boolean {
+    return this.settings.enabledLanguages.includes(language) && this.activeSessionView(expected) !== undefined;
+  }
+
+  setLanguageActive(language: NativeLanguage, expected?: SessionView): boolean {
+    if (!this.canSetLanguageActive(language, expected)) return false;
+    return this.setActiveMode({ enabled: true, language }, expected);
+  }
+
+  canCycleLanguagesActive(expected?: SessionView): boolean {
+    return this.settings.enabledLanguages.length > 0 && this.activeSessionView(expected) !== undefined;
+  }
+
+  cycleLanguagesActive(expected?: SessionView): boolean {
+    const mode = this.activeMode(expected);
+    if (!mode || this.settings.enabledLanguages.length === 0) return false;
+    const languages = this.settings.enabledLanguages;
+    const currentIndex = languages.indexOf(mode.language);
+    const next = languages[(currentIndex + 1 + languages.length) % languages.length];
+    return this.setActiveMode({ enabled: true, language: next }, expected);
+  }
+
+  canKeepEnglishActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     const session = view?.state.field(this.field, false);
     return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
   }
 
-  keepEnglishActive(): boolean {
-    const view = this.activeSessionView();
+  keepEnglishActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     const session = view?.state.field(this.field, false);
     if (!view || !session) return false;
     const stamp = sessionStamp(session);
@@ -92,15 +169,15 @@ export class EditorSessions {
     return true;
   }
 
-  canOpenCandidatesActive(): boolean {
-    const view = this.activeSessionView();
+  canOpenCandidatesActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     if (!view || !allowsTransliteration(vimModeForView(view as EditorView, this.hostApiVersion))) return false;
     const session = view.state.field(this.field, false);
     return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
   }
 
-  openCandidatesActive(): boolean {
-    const view = this.activeSessionView();
+  openCandidatesActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     if (!view || !allowsTransliteration(vimModeForView(view as EditorView, this.hostApiVersion))) return false;
     const session = view?.state.field(this.field, false);
     const stamp = session ? sessionStamp(session) : null;
@@ -109,13 +186,13 @@ export class EditorSessions {
     return true;
   }
 
-  canMarkLiteralNextActive(): boolean {
-    const session = this.activeSessionView()?.state.field(this.field, false);
+  canMarkLiteralNextActive(expected?: SessionView): boolean {
+    const session = this.activeSessionView(expected)?.state.field(this.field, false);
     return Boolean(session?.mode.enabled && session.pauseReason === null && session.phase !== "EN" && session.phase !== "Paused");
   }
 
-  markLiteralNextActive(): boolean {
-    const view = this.activeSessionView();
+  markLiteralNextActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     const session = view?.state.field(this.field, false);
     if (!view || !session || !session.mode.enabled || session.pauseReason !== null ||
         session.phase === "EN" || session.phase === "Paused") return false;
@@ -123,13 +200,13 @@ export class EditorSessions {
     return true;
   }
 
-  canRevertLastConversionActive(): boolean {
-    const view = this.activeSessionView();
+  canRevertLastConversionActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     return Boolean(view && canRevertLastConversion(view, this.field));
   }
 
-  revertLastConversionActive(): boolean {
-    const view = this.activeSessionView();
+  revertLastConversionActive(expected?: SessionView): boolean {
+    const view = this.activeSessionView(expected);
     return Boolean(view && revertLastConversion(view, this.field));
   }
 
@@ -139,9 +216,9 @@ export class EditorSessions {
     }
   }
 
-  setActiveMode(mode: EditorMode): boolean {
+  setActiveMode(mode: EditorMode, expected?: SessionView): boolean {
     this.syncFiles();
-    const active = this.activeView();
+    const active = this.activeView(expected);
     if (!active || !this.settings.enabledLanguages.includes(mode.language)) return false;
     if (this.settings.stateScope === "vault") {
       this.vaultMode = { ...mode };

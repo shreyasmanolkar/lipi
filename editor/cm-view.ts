@@ -4,7 +4,8 @@ export {
   ViewPlugin,
   keymap,
   repositionTooltips,
+  showPanel,
   showTooltip,
   tooltips,
 } from "@codemirror/view";
-export type { Tooltip } from "@codemirror/view";
+export type { Panel, Tooltip } from "@codemirror/view";
