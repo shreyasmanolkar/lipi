@@ -11,6 +11,7 @@
     "build": "pnpm run typecheck && node esbuild.config.mjs",
     "probe:build": "pnpm run typecheck && node probe/build.mjs",
     "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs",
+    "probe:l19-tooltip": "pnpm run typecheck && node probe/l19-tooltip.mjs",
     "probe:vim-simulate": "node probe/l04-simulate.mjs",
     "pack:compile": "node scripts/packs/compile.mjs",
     "pack:check-l13": "node scripts/packs/check-l13-packs.mjs",

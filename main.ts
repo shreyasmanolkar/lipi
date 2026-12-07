@@ -66,6 +66,15 @@ export default class PhoneticTypingPlugin extends Plugin {
       },
     });
     this.registerEditorExtension(this.editorSessions.extension);
+    this.addCommand({
+      id: "open-candidate-list",
+      name: "Open candidate list for current word",
+      checkCallback: (checking) => {
+        const available = this.editorSessions?.canOpenCandidatesActive() ?? false;
+        if (checking || !available) return available;
+        return this.editorSessions?.openCandidatesActive() ?? false;
+      },
+    });
     const syncEditorFiles = () => this.editorSessions?.syncFiles();
     this.registerEvent(this.app.workspace.on("file-open", syncEditorFiles));
     this.registerEvent(this.app.workspace.on("active-leaf-change", syncEditorFiles));
