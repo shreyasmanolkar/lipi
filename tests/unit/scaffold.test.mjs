@@ -12,7 +12,7 @@ test("plugin manifest and Obsidian version mapping agree", async () => {
   assert.equal(manifest.id, "phonetic-typing");
   assert.equal(manifest.version, packageJson.version);
   assert.equal(versions[manifest.version], manifest.minAppVersion);
-  assert.equal(manifest.isDesktopOnly, true);
+  assert.equal(manifest.isDesktopOnly, false);
 });
 
 test("synthetic fixture vault includes common Markdown editing contexts", async () => {
