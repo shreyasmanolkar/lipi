@@ -1,16 +1,19 @@
 import type { EditorState } from "@codemirror/state";
+import type { Annotation as AnnotationValue } from "@codemirror/state";
 import type { EditorView as CMEditorView, ViewUpdate } from "@codemirror/view";
 import { Prec, Transaction } from "./cm-state.ts";
 import { EditorView, ViewPlugin, keymap } from "./cm-view.ts";
+import { deleteCharBackward, isolateHistory } from "./cm-commands.ts";
 import { classifyMarkdownContext } from "./context.ts";
 import { settingsFromState } from "./editor-settings.ts";
 import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
-import { cancelLiveSession, commitExplicitCandidate, dispatchCommit, isBoundaryText, pluginOrigin, stageProvisionalPeriod } from "./commit-builder.ts";
+import { cancelLiveSession, commitExplicitCandidate, dispatchCommit, isBoundaryText, pluginOrigin, revertLastConversion, stageProvisionalPeriod } from "./commit-builder.ts";
 import {
   activeSessionToken,
   automaticCandidate,
   hasWordNeighbor,
+  keepLiteral,
   pauseSession,
   provisionalPeriodToken,
   selectedCandidate,
@@ -102,6 +105,9 @@ export class InputOwnership {
     this.onCompositionEnd = () => this.endComposition();
     this.onKeyDown = (event) => {
       this.recordFreshKey(event);
+      if (event.key === "Escape" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        this.handleEscape(event);
+      }
       if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         this.handleEnter(event);
       }
@@ -268,6 +274,22 @@ export class InputOwnership {
     return committed;
   }
 
+  /** Mark the active raw token literal while allowing Escape to reach the host. */
+  handleEscape(event?: KeyboardEvent): boolean {
+    if (this.destroyed || this.phase === "composing" || this.view.composing || event?.isComposing || event?.keyCode === 229) return false;
+    const session = this.view.state.field(this.field, false);
+    if (!session) return false;
+    if (session.phase === "ProvisionalPeriod") {
+      cancelLiveSession(this.view, this.field);
+      return true;
+    }
+    if (session.phase !== "Collecting") return false;
+    const stamp = sessionStamp(session);
+    if (!stamp) return false;
+    this.view.dispatch({ effects: keepLiteral.of(stamp) });
+    return true;
+  }
+
   /** Lowest-priority Tab ownership: a selected visible row commits; hidden mode delegates Tab. */
   handleTab(): boolean {
     if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
@@ -284,6 +306,31 @@ export class InputOwnership {
       if (stamp) dispatchCommit(this.view, this.field, {
         intent: "automatic", expectedStamp: stamp, honorExplicitSelection: false, userEvent: "input.complete",
       });
+    }
+    return false;
+  }
+
+  /** Own only active Latin deletion and a validated smart recovery; otherwise delegate. */
+  handleBackspace(): boolean {
+    if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
+    const state = this.view.state;
+    const session = state.field(this.field, false);
+    if (!session || state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+    const cursor = state.selection.main.head;
+
+    if (session.recovery && settingsFromState(state).smartBackspace && cursor === session.recovery.to &&
+        session.recovery.cursor === cursor && state.doc.sliceString(session.recovery.from, session.recovery.to) === session.recovery.converted) {
+      return revertLastConversion(this.view, this.field, true);
+    }
+
+    if ((session.phase === "Collecting" || session.phase === "Literal") && cursor === session.token.to &&
+        cursor > session.token.from && state.doc.sliceString(session.token.from, session.token.to) === session.token.raw) {
+      return deleteBackwardWithSession(this.view, this.field);
+    }
+
+    if (session.phase === "ProvisionalPeriod" && cursor === session.periodAt + 1 &&
+        state.doc.sliceString(session.periodAt, session.periodAt + 1) === ".") {
+      return deleteBackwardWithSession(this.view, this.field);
     }
     return false;
   }
@@ -312,6 +359,37 @@ export class InputOwnership {
   }
 }
 
+function deleteBackwardWithSession(view: InputView, field: SessionField): boolean {
+  const target = new Proxy(view as CMEditorView, {
+    get(original, property) {
+      if (property === "dispatch") {
+        return (transaction: Transaction) => {
+          const annotations: AnnotationValue<unknown>[] = [
+            Transaction.userEvent.of(transaction.annotation(Transaction.userEvent) ?? "delete.backward"),
+            Transaction.addToHistory.of(transaction.annotation(Transaction.addToHistory) ?? true),
+            pluginOrigin.of("owned-input"),
+          ];
+          const time = transaction.annotation(Transaction.time);
+          if (time !== undefined) annotations.push(Transaction.time.of(time));
+          const remote = transaction.annotation(Transaction.remote);
+          if (remote !== undefined) annotations.push(Transaction.remote.of(remote));
+          const isolation = transaction.annotation(isolateHistory);
+          if (isolation !== undefined) annotations.push(isolateHistory.of(isolation));
+          original.dispatch(transaction.startState.update({
+            changes: transaction.changes,
+            selection: transaction.newSelection,
+            effects: [...transaction.effects, sessionInput.of("backspace")],
+            annotations,
+            scrollIntoView: transaction.scrollIntoView,
+          }));
+        };
+      }
+      return Reflect.get(original, property, original);
+    },
+  });
+  return deleteCharBackward(target);
+}
+
 export function typedInputExtension(field: SessionField, engine: LocalEngine = createLocalEngine()) {
   const ownerPlugin = ViewPlugin.define((view) => new InputOwnership(view, field, true, engine));
   return [
@@ -323,6 +401,10 @@ export function typedInputExtension(field: SessionField, engine: LocalEngine = c
     Prec.lowest(keymap.of([{
       key: "Tab",
       run: (view) => view.plugin(ownerPlugin)?.handleTab() ?? false,
+    }])),
+    Prec.highest(keymap.of([{
+      key: "Backspace",
+      run: (view) => view.plugin(ownerPlugin)?.handleBackspace() ?? false,
     }])),
   ];
 }

@@ -58,6 +58,7 @@ export const pauseSession = StateEffect.define<string | null>();
 export const sessionInput = StateEffect.define<OwnedInput>();
 export const keepLiteral = StateEffect.define<SessionStamp>();
 export const keepNextLiteral = StateEffect.define<null>();
+export const restoreLiteral = StateEffect.define<RecoveryRecord>();
 export const selectCandidate = StateEffect.define<{ stamp: SessionStamp; id: string | null }>();
 export const deferPeriod = StateEffect.define<SessionStamp>();
 // Recovery coordinates describe the document after the conversion transaction.
@@ -157,6 +158,32 @@ function replacedToken(tr: Transaction, token: SessionToken, record: RecoveryRec
     }
   });
   return replaced && exactText(tr.newDoc, record.from, record.to, record.converted);
+}
+
+function restoredToken(tr: Transaction, record: RecoveryRecord): boolean {
+  let restored = false;
+  let count = 0;
+  tr.changes.iterChanges((from, to, fromNew, toNew, inserted) => {
+    count += 1;
+    restored = from === record.from && to === record.to && fromNew === record.from &&
+      toNew === record.from + record.raw.length && inserted.toString() === record.raw;
+  });
+  return count === 1 && restored && exactText(tr.newDoc, record.from, record.from + record.raw.length, record.raw);
+}
+
+function sameRecovery(left: RecoveryRecord | null, right: RecoveryRecord): boolean {
+  return Boolean(left && left.from === right.from && left.to === right.to && left.raw === right.raw &&
+    left.converted === right.converted && left.cursor === right.cursor);
+}
+
+function deletedExactRange(tr: Transaction, from: number, to: number): boolean {
+  let count = 0;
+  let deleted = false;
+  tr.changes.iterChanges((changeFrom, changeTo, _fromNew, _toNew, inserted) => {
+    count += 1;
+    deleted = changeFrom === from && changeTo === to && inserted.length === 0;
+  });
+  return count === 1 && deleted;
 }
 
 type OwnedInput = "letter" | "joiner" | "backspace";
@@ -266,6 +293,15 @@ export function createSessionField(
       const oldCursor = tr.startState.selection.main.head;
       const moved = cursor !== tr.changes.mapPos(oldCursor);
 
+      for (const effect of tr.effects) {
+        if (effect.is(restoreLiteral) && tr.docChanged && sameRecovery(session.recovery, effect.value) &&
+            restoredToken(tr, effect.value) && cursor === effect.value.from + effect.value.raw.length) {
+          const token = { from: effect.value.from, to: effect.value.from + effect.value.raw.length, raw: effect.value.raw };
+          return { ...idle({ ...session, revision: session.revision + 1, recovery: null, literalNext: false }),
+            phase: "Literal", token };
+        }
+      }
+
       if (periodStamp && session.phase === "Collecting" && matches(session, periodStamp) &&
           tr.annotation(Transaction.userEvent) === "input.type" && !tr.isUserEvent("input.type.compose")) {
         const token = session.token;
@@ -295,8 +331,14 @@ export function createSessionField(
             }
           }
         }
+        if (tr.docChanged && input === "backspace" && !moved && cursor === session.token.to &&
+            deletedExactRange(tr, session.periodAt, session.periodAt + 1) &&
+            exactText(tr.newDoc, session.token.from, session.token.to, session.token.raw)) {
+          return { ...session, phase: "Collecting", revision: session.revision + 1 };
+        }
         if (tr.docChanged || moved) return idle({ ...session, revision: session.revision + 1, recovery: null, literalNext: false });
         for (const effect of tr.effects) {
+          if (effect.is(keepNextLiteral)) return { ...session, literalNext: true };
           if (effect.is(selectCandidate) && matches(session, effect.value.stamp) &&
               (effect.value.id === null || session.candidates.some((candidate) => candidate.id === effect.value.id))) {
             return { ...session, candidateId: effect.value.id, candidateChoiceExplicit: effect.value.id !== null };

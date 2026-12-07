@@ -1,16 +1,18 @@
 import type { Annotation as AnnotationValue } from "@codemirror/state";
-import { isolateHistory } from "@codemirror/commands";
 import type { EditorView as CMEditorView } from "@codemirror/view";
 import type { Candidate } from "../engine/types.ts";
 import { classifyMarkdownContext } from "./context.ts";
+import { isolateHistory } from "./cm-commands.ts";
 import { ChangeSet, StateEffect, Transaction, Annotation } from "./cm-state.ts";
 import {
   automaticCandidate,
   cancelSession,
   deferPeriod,
   recordConversion,
+  restoreLiteral,
   selectedCandidate,
   sessionStamp,
+  type RecoveryRecord,
   type SessionStamp,
   type SessionState,
   type createSessionField,
@@ -19,7 +21,7 @@ import {
 type SessionField = ReturnType<typeof createSessionField>;
 type CommitView = Pick<CMEditorView, "state" | "dispatch">;
 
-export const pluginOrigin = Annotation.define<"commit" | "owned-input" | "provisional-period">();
+export const pluginOrigin = Annotation.define<"commit" | "owned-input" | "provisional-period" | "recovery">();
 
 const syntaxCancellation = /[`\[\]{}$<>#\\*_~|/@=]/u;
 
@@ -62,13 +64,13 @@ function exactText(state: Transaction["startState"], from: number, to: number, e
     to > from && to - from === expected.length && state.doc.sliceString(from, to) === expected;
 }
 
-function annotationsFor(base: Transaction | undefined, userEvent: string) {
+function annotationsFor(base: Transaction | undefined, userEvent: string, origin: "commit" | "recovery" = "commit") {
   const annotations: AnnotationValue<unknown>[] = [
     Transaction.userEvent.of(userEvent),
     Transaction.time.of(base?.annotation(Transaction.time) ?? Date.now()),
     Transaction.addToHistory.of(base?.annotation(Transaction.addToHistory) ?? true),
     isolateHistory.of("full"),
-    pluginOrigin.of("commit"),
+    pluginOrigin.of(origin),
   ];
   const remote = base?.annotation(Transaction.remote);
   if (remote !== undefined) annotations.push(Transaction.remote.of(remote));
@@ -196,6 +198,42 @@ export function commitExplicitCandidate(
   expectedStamp: SessionStamp,
 ): boolean {
   return dispatchCommit(view, field, { intent: "explicit", candidateId, expectedStamp, userEvent: "input.complete" });
+}
+
+function currentRecovery(view: CommitView, field: SessionField): RecoveryRecord | null {
+  const state = view.state;
+  const session = state.field(field, false);
+  const recovery = session?.recovery ?? null;
+  if (!recovery || state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty ||
+      state.selection.main.head !== recovery.cursor || recovery.cursor < recovery.to ||
+      !exactText(state, recovery.from, recovery.to, recovery.converted)) return null;
+  return recovery;
+}
+
+export function canRevertLastConversion(view: CommitView, field: SessionField): boolean {
+  return currentRecovery(view, field) !== null;
+}
+
+/** Restore the latest exact Latin spelling and leave it exempt from conversion. */
+export function revertLastConversion(
+  view: CommitView,
+  field: SessionField,
+  smartBackspace = false,
+): boolean {
+  const state = view.state;
+  const recovery = currentRecovery(view, field);
+  if (!recovery || (smartBackspace && recovery.cursor !== recovery.to)) return false;
+
+  const changes = ChangeSet.of({ from: recovery.from, to: recovery.to, insert: recovery.raw }, state.doc.length);
+  const transaction = state.update({
+    changes,
+    selection: { anchor: recovery.from + recovery.raw.length },
+    effects: restoreLiteral.of(recovery),
+    annotations: annotationsFor(undefined, "input.complete", "recovery"),
+    scrollIntoView: true,
+  });
+  view.dispatch(transaction);
+  return true;
 }
 
 export function cancelLiveSession(view: CommitView, field: SessionField): void {

@@ -6,7 +6,18 @@ import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
 import { editorSettingsChanged, editorSettingsExtension } from "./editor-settings.ts";
 import { typedInputExtension } from "./input-handler.ts";
-import { allowedMode, cancelSession, createSessionField, defaultMode, setEditorMode, type EditorMode } from "./session-field.ts";
+import { canRevertLastConversion, cancelLiveSession, revertLastConversion } from "./commit-builder.ts";
+import {
+  allowedMode,
+  cancelSession,
+  createSessionField,
+  defaultMode,
+  keepLiteral,
+  keepNextLiteral,
+  sessionStamp,
+  setEditorMode,
+  type EditorMode,
+} from "./session-field.ts";
 
 type SessionView = Pick<EditorView, "state" | "dispatch">;
 
@@ -51,6 +62,55 @@ export class EditorSessions {
     const active = this.ownership.activeEditor();
     if (!active) return undefined;
     return [...this.views].find((view) => this.ownership.editorOf(view.state) === active);
+  }
+
+  private activeSessionView(): SessionView | undefined {
+    this.syncFiles();
+    return this.activeView();
+  }
+
+  canKeepEnglishActive(): boolean {
+    const view = this.activeSessionView();
+    const session = view?.state.field(this.field, false);
+    return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
+  }
+
+  keepEnglishActive(): boolean {
+    const view = this.activeSessionView();
+    const session = view?.state.field(this.field, false);
+    if (!view || !session) return false;
+    if (session.phase === "ProvisionalPeriod") {
+      cancelLiveSession(view, this.field);
+      return true;
+    }
+    const stamp = sessionStamp(session);
+    if (!stamp || session.phase !== "Collecting") return false;
+    view.dispatch({ effects: keepLiteral.of(stamp) });
+    return true;
+  }
+
+  canMarkLiteralNextActive(): boolean {
+    const session = this.activeSessionView()?.state.field(this.field, false);
+    return Boolean(session?.mode.enabled && session.pauseReason === null && session.phase !== "EN" && session.phase !== "Paused");
+  }
+
+  markLiteralNextActive(): boolean {
+    const view = this.activeSessionView();
+    const session = view?.state.field(this.field, false);
+    if (!view || !session || !session.mode.enabled || session.pauseReason !== null ||
+        session.phase === "EN" || session.phase === "Paused") return false;
+    view.dispatch({ effects: keepNextLiteral.of(null) });
+    return true;
+  }
+
+  canRevertLastConversionActive(): boolean {
+    const view = this.activeSessionView();
+    return Boolean(view && canRevertLastConversion(view, this.field));
+  }
+
+  revertLastConversionActive(): boolean {
+    const view = this.activeSessionView();
+    return Boolean(view && revertLastConversion(view, this.field));
   }
 
   syncFiles(): void {
