@@ -1,4 +1,4 @@
-import { editorInfoField, MarkdownView, Notice, Plugin } from "./host-api.ts";
+import { apiVersion, editorInfoField, MarkdownView, Notice, Plugin } from "./host-api.ts";
 import { EditorSessions } from "./editor/phonetic-typing-view.ts";
 import {
   createDefaultSettings,
@@ -64,7 +64,7 @@ export default class PhoneticTypingPlugin extends Plugin {
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         return view?.getMode() === "source" && view.file ? view.editor : null;
       },
-    });
+    }, apiVersion);
     this.registerEditorExtension(this.editorSessions.extension);
     this.addCommand({
       id: "open-candidate-list",
