@@ -9,7 +9,15 @@ import {
 
 function editor(doc = "") {
   const mode = () => ({ enabled: true, language: "hi" });
-  const field = createSessionField(mode, mode, () => null);
+  const engine = {
+    suggest: () => [{ id: "candidate-1", text: "राम", source: "lexicon", score: 0.9 }],
+    suggestDetailed: () => ({ candidates: [], literalFallback: { kind: "latin", text: "" }, expansions: 0, ruleCandidates: 0, budgetExhausted: false }),
+    assessConfidence: () => ({ topCandidateId: "candidate-1", score: 0.9, threshold: 0.8, calibrated: true, canAutoCommit: true }),
+    canAutoCommit: () => true,
+    canContinueToken: (_language, raw) => !/['-]/.test(raw),
+    literalFallback: (text) => ({ kind: "latin", text }),
+  };
+  const field = createSessionField(mode, mode, () => null, engine);
   let state = EditorState.create({
     doc,
     selection: { anchor: doc.length },

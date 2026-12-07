@@ -280,7 +280,9 @@ function validatePack(input) {
       const alias = record(aliasValue, `pack.entries[${index}].aliases[${aliasIndex}]`);
       exactKeys(alias, ['text', 'normalizedKey', 'naturalness', 'attestationCount', 'variantType', 'ambiguity', 'ambiguityGroup', 'provenance', 'review'], `pack.entries[${index}].aliases[${aliasIndex}]`);
       const text = string(alias.text, `pack.entries[${index}].aliases[${aliasIndex}].text`);
-      if (!/^[A-Za-z]{1,64}$/.test(text)) fail(`alias ${text} must contain 1-64 ASCII letters`);
+      if ([...text].length > 64 || !/^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(text)) {
+        fail(`alias ${text} must contain ASCII letter groups with only internal apostrophes or hyphens`);
+      }
       const key = text.toLowerCase();
       if (alias.normalizedKey !== key) fail(`alias ${text} normalizedKey must be ${key}`);
       if (!['natural', 'acceptable'].includes(alias.naturalness)) fail(`alias ${text} needs a reviewed naturalness decision`);
@@ -554,7 +556,9 @@ function validateEvalCorpus(input, { requireHoldoutCounts = false } = {}) {
     string(item.id, `corpus.cases[${index}].id`);
     if (!SLICES.has(item.slice)) fail(`corpus.cases[${index}].slice is invalid`);
     const inputText = string(item.input, `corpus.cases[${index}].input`);
-    if (!/^[A-Za-z]{1,64}$/.test(inputText)) fail(`corpus.cases[${index}].input must be 1-64 ASCII letters`);
+    if ([...inputText].length > 64 || !/^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(inputText)) {
+      fail(`corpus.cases[${index}].input must contain ASCII letter groups with only internal apostrophes or hyphens`);
+    }
     if (item.groupId !== undefined) string(item.groupId, `corpus.cases[${index}].groupId`);
     if (item.slice === 'literal') {
       if (!LITERAL_KINDS.has(item.literalKind)) fail(`corpus.cases[${index}].literalKind must be name, english, or unknown`);

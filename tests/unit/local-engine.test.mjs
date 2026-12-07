@@ -93,6 +93,22 @@ test('exact aliases preserve raw case separately and rank deterministic NFC cand
   assert.equal(detailed.candidates[0].score, 0.97);
 });
 
+test('reviewed internal apostrophe and hyphen aliases gate token continuation', () => {
+  const engine = createLocalEngine([buildPack({ entries: [
+    entry('apostrophe-form', 'क्य', [alias("k'ya")]),
+    entry('hyphen-form', 'क्यक', [alias('foo-bar')]),
+  ] })]);
+
+  assert.equal(engine.canContinueToken('hi', "k'"), true);
+  assert.equal(engine.canContinueToken('hi', "K'Y"), true);
+  assert.equal(engine.canContinueToken('hi', "k'-"), false);
+  assert.equal(engine.canContinueToken('hi', 'foo-'), true);
+  assert.equal(engine.canContinueToken('hi', 'foo-x'), false);
+  assert.deepEqual(engine.suggest(token("K'ya")).map((candidate) => candidate.text), ['क्य']);
+  assert.deepEqual(engine.suggest(token('foo-bar')).map((candidate) => candidate.text), ['क्यक']);
+  assert.deepEqual(engine.suggest(token("k'")), []);
+});
+
 test('fuzzy aliases use two edits through 16 letters and one edit above 16', () => {
   const engine = createLocalEngine([buildPack({ entries: [
     entry('one-edit', 'एक', [alias('namaste')]),

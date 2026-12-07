@@ -235,6 +235,18 @@ test('pack compiler is deterministic and carries review and provenance into the 
   assert.equal(compilePack(ordered).assetText, compilePack(shuffled).assetText);
 });
 
+test('pack aliases permit only reviewed internal apostrophe and hyphen separators', () => {
+  const sourcePack = buildPack();
+  sourcePack.entries[0].aliases[0].text = "k'ya";
+  sourcePack.entries[0].aliases[0].normalizedKey = "k'ya";
+  assert.equal(compilePack(sourcePack).pack.entries[0].aliases[0].normalizedKey, "k'ya");
+
+  const malformed = buildPack();
+  malformed.entries[0].aliases[0].text = 'k--ya';
+  malformed.entries[0].aliases[0].normalizedKey = 'k--ya';
+  assert.throws(() => compilePack(malformed), /internal apostrophes or hyphens/);
+});
+
 test('pack compiler rejects unresolved reviewer disagreement and dangling provenance', () => {
   const disagreement = buildPack();
   disagreement.reviewers.push({ id: 'synthetic-reviewer-2', proficiency: 'proficient', languages: ['hi'] });
