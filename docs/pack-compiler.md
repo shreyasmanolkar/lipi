@@ -31,7 +31,7 @@ node scripts/packs/compile.mjs --input pack-source.json --out /tmp/lipi-pack
 
 The output directory contains only generated pack artifacts; do not place source archives or private review ledgers in the repository. Provenance references preserve source-row lineage in the emitted pack while the manifest carries licensing and attribution notices.
 
-Reviewed aliases may declare `variantType` as `consonant-distinction`, `vowel-length`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. The compiled manifest reports natural aliases and entries with multiple natural Roman variants, counts for consonant distinctions, vowel length, nasalization, conjuncts and nukta aliases, plus native forms containing Devanagari nasalization marks, virama conjuncts, nukta and Marathi `ळ`.
+Reviewed aliases may declare `variantType` as `consonant-distinction`, `vowel-length`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. The compiled manifest reports natural aliases and entries with multiple natural Roman variants, counts for these named alias classes, plus native forms containing Devanagari nasalization marks, virama conjuncts, nukta and Marathi `ळ`.
 
 Run the L13 pair readiness gate with the reviewed Hindi and Marathi pack-source JSONs. It compiles and checks both inputs, requiring at least 5,000 reviewed common entries, two proficient reviewers in each pack, the native-reviewed PRD starter example for each language, natural Roman variation, all named alias review classes, actual nasalization, conjunct and nukta forms, Marathi `ळ` coverage and separate pack and ranking-policy IDs.
 
@@ -41,6 +41,25 @@ node scripts/packs/check-l13-packs.mjs \
   --mr mr/pack-source.json \
   --out l13-readiness.json
 ```
+
+## Tamil pack and reviewed orthography fixtures
+
+L17 uses the same pack source/compiler contract. Tamil entries retain their row provenance and reviewer decisions; aliases should label reviewed gemination and vowel-length variants. `consonant-distinction` aliases that share a Roman key across multiple reviewed Tamil targets must use one ambiguity group. The local engine keeps all reviewed lexical targets available for ranking, and auto-commit stays disabled until a validation set and reviewer-approved threshold are recorded.
+
+Tamil's Unicode and punctuation examples are stored in a separate `orthography-fixtures.json` review artifact. Its schema is `{ "schemaVersion": 1, "id": "…", "language": "ta", "sources": [...], "reviewers": [...], "fixtures": [...] }`. Each fixture has an `id`, `kind` (`unicode-spelling` or `punctuation`), `input`, `expected`, source-row `provenance`, and `review`. A spelling fixture must be Tamil-script text canonically equivalent to its NFC expected form. A punctuation fixture pairs a Roman input line with its reviewed Tamil output and must preserve the full punctuation sequence. Every fixture needs approvals from two proficient Tamil reviewers; pending, synthetic, or unreviewed fixtures cannot establish readiness.
+
+Run the Tamil readiness gate after compiling the reviewed source and fixtures. It requires at least 5,000 reviewed common entries, two proficient reviewers, natural Roman variation, at least one reviewed alias each for gemination, vowel length and consonant distinction, a shared-key lexical ambiguity example, and both fixture types.
+
+```sh
+node scripts/packs/compile.mjs --input ta/pack-source.json --out /tmp/lipi-ta-pack
+node scripts/packs/check-l17-pack.mjs \
+  --pack ta/pack-source.json \
+  --fixtures ta/orthography-fixtures.json \
+  --l13-readiness l13-readiness.json \
+  --out ta/l17-readiness.json
+```
+
+Freeze and score Tamil's separate `calibration` corpus with the validation commands below. Report common top-1/top-5 and variant top-5 against ≥90%, ≥98%, and ≥90% targets respectively, with denominators and all other slices retained. The validation report must say `finalHoldoutSignOff: false`; L26 owns independent holdout sign-off. The readiness gate requires a passed L13 report with distinct Hindi/Marathi pack and ranking-policy identities. It does not establish source-row clearance, reviewer ownership, or final holdout quality.
 
 ## Evaluation corpus schema v1
 
