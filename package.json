@@ -5,8 +5,8 @@
   "packageManager": "pnpm@12.8.1",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --test tests/unit/*.test.mjs",
-    "test:cm6": "node --test tests/integration/*.test.mjs",
+    "test:unit": "node --experimental-strip-types --test tests/unit/*.test.mjs",
+    "test:cm6": "node --experimental-strip-types --test tests/integration/*.test.mjs",
     "test": "pnpm run test:unit && pnpm run test:cm6",
     "build": "pnpm run typecheck && node esbuild.config.mjs",
     "probe:build": "pnpm run typecheck && node probe/build.mjs",
