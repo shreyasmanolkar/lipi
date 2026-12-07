@@ -1,7 +1,10 @@
 import { Notice, PluginSettingTab, Setting } from "../host-api.ts";
 import type { App } from "../host-api.ts";
+import { createLocalEngine } from "../engine/local-engine.ts";
+import type { Candidate } from "../engine/types.ts";
 import type { BypassGroup, NativeLanguage, PluginSettings } from "../settings.ts";
 import { BYPASS_GROUPS, LANGUAGES } from "../settings.ts";
+import { LANGUAGE_LABELS } from "./editor-indicator.ts";
 import type PhoneticTypingPlugin from "../main.ts";
 
 const LANGUAGE_NAMES: Record<NativeLanguage, string> = {
@@ -37,25 +40,50 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
       });
     };
 
+    containerEl.createEl("h3", { text: "First use" });
+    containerEl.createEl("p", {
+      text: "Phonetic Typing starts in English (EN). Choose a language below, then enable it in the active Markdown editor. Setup stays here while you keep using Obsidian; no dialog blocks writing.",
+      cls: "lipi-onboarding-copy",
+    });
+
     new Setting(containerEl)
-      .setName("Default native language")
-      .setDesc("Used when a pane is configured to start in native mode.")
+      .setName("Language to start with")
+      .setDesc("This language is selected when you enable transliteration in a new editor pane.")
       .addDropdown((dropdown) => {
         for (const language of LANGUAGES) {
           if (language === "en") continue;
-          dropdown.addOption(language, LANGUAGE_NAMES[language]);
+          dropdown.addOption(language, `${LANGUAGE_NAMES[language]} (${LANGUAGE_LABELS[language]})`);
         }
         dropdown.setValue(settings.defaultLanguage);
         dropdown.onChange((value) => {
-          if (value === "en") return;
+          if (value === "en" || !LANGUAGES.includes(value as typeof LANGUAGES[number])) return;
           update((current) => {
-            const enabledLanguages = current.enabledLanguages.includes(value as NativeLanguage)
+            const language = value as NativeLanguage;
+            const enabledLanguages = current.enabledLanguages.includes(language)
               ? current.enabledLanguages
-              : [...current.enabledLanguages, value as NativeLanguage];
-            return { ...current, defaultLanguage: value as NativeLanguage, enabledLanguages };
+              : [...current.enabledLanguages, language];
+            return { ...current, defaultLanguage: language, enabledLanguages };
           });
         });
+      })
+      .addButton((button) => {
+        button.setButtonText("Enable in active editor");
+        button.setCta();
+        button.onClick(() => {
+          if (this.plugin.enableLanguageInActiveEditor(this.plugin.settings.defaultLanguage)) {
+            new Notice(`${LANGUAGE_NAMES[this.plugin.settings.defaultLanguage]} enabled in the active editor. Space commits a confident local candidate when one is available; Esc keeps the exact English text.`);
+          } else {
+            new Notice("Open an editable Markdown note in Source or Live Preview, then enable a language again.");
+          }
+        });
       });
+
+    this.renderPracticeField(containerEl, settings.defaultLanguage);
+
+    containerEl.createEl("p", {
+      text: "Hotkeys are assigned in Obsidian Settings → Hotkeys. Suggested bindings: Alt+L or Ctrl+Shift+Space; on macOS, Option+L or Cmd+Shift+Space. Check for operating-system and existing command conflicts before assigning one. No hotkey is preassigned.",
+      cls: "lipi-hotkey-guidance",
+    });
 
     new Setting(containerEl)
       .setName("New pane mode")
@@ -209,5 +237,77 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
           });
         });
     }
+  }
+
+  private renderPracticeField(containerEl: HTMLElement, initialLanguage: NativeLanguage): void {
+    const practice = containerEl.createDiv({ cls: "lipi-practice" });
+    practice.createEl("h3", { text: "Local practice" });
+    practice.createEl("p", {
+      text: "Try one Roman word and preview a local candidate when the selected pack has a match. This field is isolated from your notes and makes no network requests.",
+    });
+
+    const languageLabel = practice.createEl("label", { text: "Practice language" });
+    const language = practice.createEl("select", { cls: "lipi-practice-language" });
+    language.setAttribute("aria-label", "Practice language");
+    for (const item of LANGUAGES) {
+      if (item === "en") continue;
+      const option = language.createEl("option", { value: item, text: `${LANGUAGE_NAMES[item]} (${LANGUAGE_LABELS[item]})` });
+      if (item === initialLanguage) option.selected = true;
+    }
+    languageLabel.htmlFor = language.id || "lipi-practice-language";
+    if (!language.id) language.id = "lipi-practice-language";
+
+    const inputLabel = practice.createEl("label", { text: "Type a Roman word" });
+    const input = practice.createEl("input", { type: "text", cls: "lipi-practice-input" });
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "Type one Roman word to practice");
+    inputLabel.htmlFor = input.id || "lipi-practice-input";
+    if (!input.id) input.id = "lipi-practice-input";
+
+    const candidateList = practice.createDiv({ cls: "lipi-practice-candidates" });
+    const preview = practice.createDiv({ cls: "lipi-practice-preview" });
+    preview.createEl("span", { text: "Preview: " });
+    const previewText = preview.createEl("b", { text: "—", attr: { dir: "auto" } });
+    const engine = createLocalEngine();
+
+    const showPractice = (): void => {
+      candidateList.replaceChildren();
+      previewText.textContent = "—";
+      const raw = input.value.trim();
+      if (!raw) {
+        candidateList.createEl("p", { text: "Local candidates appear here as you type." });
+        previewText.textContent = "—";
+        return;
+      }
+
+      let suggestions: readonly Candidate[] = [];
+      try {
+        suggestions = engine.suggest({ language: language.value as NativeLanguage, raw, limit: 5 });
+      } catch {
+        // Practice stays fail-safe and local when a bundled lookup is unavailable.
+      }
+      if (suggestions.length === 0) {
+        candidateList.createEl("p", { text: "No local candidate for this spelling. You can keep the English text." });
+      } else {
+        const list = candidateList.createDiv({ cls: "lipi-practice-options" });
+        suggestions.forEach((candidate, index) => {
+          const choice = list.createEl("button", { text: candidate.text, cls: "lipi-practice-choice" });
+          choice.type = "button";
+          choice.setAttribute("lang", language.value);
+          choice.setAttribute("dir", "auto");
+          choice.setAttribute("aria-label", `Preview candidate ${index + 1}: ${candidate.text}`);
+          choice.addEventListener("click", () => { previewText.textContent = candidate.text; });
+        });
+      }
+
+      const keep = candidateList.createEl("button", { text: `Keep English: ${raw}`, cls: "lipi-practice-keep" });
+      keep.type = "button";
+      keep.addEventListener("click", () => { previewText.textContent = raw; });
+    };
+
+    input.addEventListener("input", showPractice);
+    language.addEventListener("change", showPractice);
+    showPractice();
   }
 }

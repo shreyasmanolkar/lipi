@@ -1,0 +1,68 @@
+import { classifyMarkdownContext } from "../editor/context.ts";
+import type { SessionState } from "../editor/session-field.ts";
+import type { EditorState } from "@codemirror/state";
+import type { NativeLanguage } from "../settings.ts";
+
+export const LANGUAGE_LABELS: Record<NativeLanguage, string> = {
+  hi: "हिन्दी",
+  mr: "मराठी",
+  ta: "தமிழ்",
+  bn: "বাংলা",
+};
+
+export const LANGUAGE_NAMES: Record<NativeLanguage, string> = {
+  hi: "Hindi",
+  mr: "Marathi",
+  ta: "Tamil",
+  bn: "Bengali",
+};
+
+const ZONE_LABELS: Record<string, string> = {
+  metadata: "frontmatter",
+  code: "code",
+  math: "math",
+  links: "links and destinations",
+  identifiers: "tags and identifiers",
+  templates: "templates or comments",
+  structure: "Markdown structure",
+  selection: "multiple cursors or a selection",
+  composition: "native keyboard composition",
+  "uncertain-markdown": "unclear Markdown context",
+  "read-only": "a read-only editor",
+};
+
+export interface EditorIndicator {
+  enabled: boolean;
+  language: NativeLanguage;
+  label: string;
+  pauseText: string | null;
+  title: string;
+}
+
+function pauseTextFor(state: EditorState, session: SessionState): string | null {
+  if (!session.mode.enabled) return null;
+  if (state.readOnly) return ZONE_LABELS["read-only"];
+  if (session.phase === "Paused") return ZONE_LABELS[session.reason] ?? session.reason.replaceAll("-", " ");
+  if (session.phase === "Collecting" || session.phase === "Literal" || session.phase === "ProvisionalPeriod") return null;
+
+  const head = state.selection.main.head;
+  const decision = classifyMarkdownContext(state, { from: head, to: head });
+  if (decision.kind === "protected") return ZONE_LABELS[decision.zone] ?? decision.zone;
+  if (decision.kind === "pause") return ZONE_LABELS[decision.reason] ?? "unclear Markdown context";
+  return null;
+}
+
+export function editorIndicator(state: EditorState, session: SessionState): EditorIndicator {
+  const enabled = session.mode.enabled;
+  const language = session.mode.language;
+  const pauseText = pauseTextFor(state, session);
+  const label = enabled ? LANGUAGE_LABELS[language] : "EN";
+  const status = pauseText ? `${label} · paused in ${pauseText}` : label;
+  const englishName = enabled ? LANGUAGE_NAMES[language] : "English";
+  const title = pauseText
+    ? `${englishName} — paused in ${pauseText}. The note text is left unchanged here.`
+    : enabled
+      ? `${englishName} enabled for this editor. Click to switch to English.`
+      : `English (EN). Click to enable ${LANGUAGE_NAMES[language]}.`;
+  return { enabled, language, label: status, pauseText, title };
+}
