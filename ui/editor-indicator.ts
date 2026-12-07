@@ -52,15 +52,25 @@ function pauseTextFor(state: EditorState, session: SessionState): string | null 
   return null;
 }
 
-export function editorIndicator(state: EditorState, session: SessionState): EditorIndicator {
+export function editorIndicator(state: EditorState, session: SessionState, packStatus?: string): EditorIndicator {
   const enabled = session.mode.enabled;
   const language = session.mode.language;
-  const pauseText = pauseTextFor(state, session);
+  const resourcePause = enabled && packStatus === "preparing" ? "preparing language"
+    : enabled && packStatus === "failed" ? "language pack failed; retry in settings"
+      : enabled && packStatus === "unavailable" ? "language pack unavailable"
+        : null;
+  const pauseText = resourcePause ?? pauseTextFor(state, session);
   const label = enabled ? LANGUAGE_LABELS[language] : "EN";
-  const status = pauseText ? `${label} · paused in ${pauseText}` : label;
+  const status = resourcePause === "preparing language" ? `${label} · preparing`
+    : resourcePause ? `${label} · unavailable`
+      : pauseText ? `${label} · paused in ${pauseText}` : label;
   const englishName = enabled ? LANGUAGE_NAMES[language] : "English";
   const title = pauseText
-    ? `${englishName} — paused in ${pauseText}. The note text is left unchanged here.`
+    ? resourcePause === "preparing language"
+      ? `${englishName} — preparing language. Typing stays in Latin until it is ready.`
+      : resourcePause
+        ? `${englishName} — ${resourcePause}. Typing stays in Latin; retry from plugin settings when available.`
+        : `${englishName} — paused in ${pauseText}. The note text is left unchanged here.`
     : enabled
       ? `${englishName} enabled for this editor. Click to switch to English.`
       : `English (EN). Click to enable ${LANGUAGE_NAMES[language]}.`;

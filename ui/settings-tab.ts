@@ -1,11 +1,11 @@
 import { Notice, PluginSettingTab, Setting } from "../host-api.ts";
 import type { App } from "../host-api.ts";
-import { createLocalEngine } from "../engine/local-engine.ts";
 import type { Candidate } from "../engine/types.ts";
 import type { BypassGroup, NativeLanguage, PluginSettings } from "../settings.ts";
 import { BYPASS_GROUPS, LANGUAGES } from "../settings.ts";
 import { LANGUAGE_LABELS } from "./editor-indicator.ts";
 import type PhoneticTypingPlugin from "../main.ts";
+import { BUNDLED_PACK_NOTICES } from "../engine/bundled-packs.ts";
 
 const LANGUAGE_NAMES: Record<NativeLanguage, string> = {
   hi: "Hindi",
@@ -24,6 +24,10 @@ const BYPASS_NAMES: Record<BypassGroup, string> = {
 };
 
 export class PhoneticTypingSettingsTab extends PluginSettingTab {
+  private readonly packStatusEls = new Map<NativeLanguage, HTMLElement>();
+  private readonly practiceOwner = {};
+  private refreshPractice?: () => void;
+
   constructor(app: App, private readonly plugin: PhoneticTypingPlugin) {
     super(app, plugin);
   }
@@ -139,6 +143,35 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
         });
     }
 
+    containerEl.createEl("h3", { text: "Language packs" });
+    containerEl.createEl("p", {
+      text: "Compiled packs are bundled with the plugin and work offline. While a pack is preparing, typing remains Latin. A failed pack stays disabled until you retry it here.",
+      cls: "lipi-pack-description",
+    });
+    this.packStatusEls.clear();
+    for (const language of LANGUAGES) {
+      if (language === "en") continue;
+      const row = new Setting(containerEl).setName(LANGUAGE_LABELS[language] + ` (${LANGUAGE_NAMES[language]})`);
+      const status = row.controlEl.createEl("span", { cls: "lipi-pack-status" });
+      this.packStatusEls.set(language, status);
+      row.addButton((button) => {
+        button.setButtonText("Retry");
+        button.setTooltip(`Retry the ${LANGUAGE_NAMES[language]} pack initialization`);
+        button.setDisabled(this.plugin.resources?.status(language).status !== "failed");
+        button.onClick(() => {
+          if (this.plugin.resources?.retry(language)) this.refreshPackStatuses();
+        });
+      });
+    }
+    this.refreshPackStatuses();
+    const noticeEntries = Object.entries(BUNDLED_PACK_NOTICES);
+    if (noticeEntries.length > 0) {
+      const details = containerEl.createEl("details", { cls: "lipi-pack-notices" });
+      details.createEl("summary", { text: "Pack licenses and attribution" });
+      const notices = details.createEl("pre");
+      notices.textContent = noticeEntries.map(([language, notice]) => `(${language})\n${notice}`).join("\n\n");
+    }
+
     new Setting(containerEl).setName("Context bypass").setHeading();
     for (const group of BYPASS_GROUPS) {
       new Setting(containerEl)
@@ -200,13 +233,45 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
         toggle.onChange((value) => update((current) => ({ ...current, smartBackspace: value })));
       });
 
+    let diagnosticsPreview: HTMLTextAreaElement;
     new Setting(containerEl)
       .setName("Local diagnostics")
-      .setDesc("Off by default. This preference will govern local aggregate diagnostics when resource controls are available.")
+      .setDesc("Off by default. When enabled, only aggregate counts and timings stay in memory. No words, candidates or note paths are recorded.")
       .addToggle((toggle) => {
         toggle.setValue(settings.diagnostics);
-        toggle.onChange((value) => update((current) => ({ ...current, diagnostics: value })));
+        toggle.onChange((value) => {
+          update((current) => ({ ...current, diagnostics: value }));
+          for (const button of Array.from(containerEl.querySelectorAll<HTMLButtonElement>(".lipi-diagnostics-controls button"))) button.disabled = !value;
+          if (!value) diagnosticsPreview.value = this.plugin.resources?.diagnosticsPreview() ?? "{}";
+        });
       });
+
+    diagnosticsPreview = containerEl.createEl("textarea", { cls: "lipi-diagnostics-preview" });
+    diagnosticsPreview.readOnly = true;
+    diagnosticsPreview.setAttribute("aria-label", "Local diagnostics preview");
+    diagnosticsPreview.value = this.plugin.resources?.diagnosticsPreview() ?? "{\n  \"schemaVersion\": 1,\n  \"events\": []\n}";
+    const diagnosticsControls = new Setting(containerEl).setName("Diagnostics export");
+    diagnosticsControls.settingEl.addClass("lipi-diagnostics-controls");
+    diagnosticsControls.addButton((button) => {
+      button.setButtonText("Refresh preview");
+      button.setDisabled(!this.plugin.settings.diagnostics);
+      button.onClick(() => {
+        diagnosticsPreview.value = this.plugin.resources?.diagnosticsPreview() ?? "{}";
+      });
+    });
+    diagnosticsControls.addButton((button) => {
+      button.setButtonText("Clear");
+      button.setDisabled(!this.plugin.settings.diagnostics);
+      button.onClick(() => {
+        this.plugin.resources?.clearDiagnostics();
+        diagnosticsPreview.value = this.plugin.resources?.diagnosticsPreview() ?? "{}";
+      });
+    });
+    diagnosticsControls.addButton((button) => {
+      button.setButtonText("Export JSON");
+      button.setDisabled(!this.plugin.settings.diagnostics);
+      button.onClick(() => this.exportDiagnostics(diagnosticsPreview));
+    });
 
     if (this.plugin.hasRecoveryBackup) {
       containerEl.createEl("h3", { text: "Preserved settings backup" });
@@ -239,6 +304,12 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
     }
   }
 
+  hide(): void {
+    this.plugin.resources?.setOwner(this.practiceOwner, null);
+    this.refreshPractice = undefined;
+    super.hide();
+  }
+
   private renderPracticeField(containerEl: HTMLElement, initialLanguage: NativeLanguage): void {
     const practice = containerEl.createDiv({ cls: "lipi-practice" });
     practice.createEl("h3", { text: "Local practice" });
@@ -269,7 +340,8 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
     const preview = practice.createDiv({ cls: "lipi-practice-preview" });
     preview.createEl("span", { text: "Preview: " });
     const previewText = preview.createEl("b", { text: "—", attr: { dir: "auto" } });
-    const engine = createLocalEngine();
+    const engine = this.plugin.resources;
+    engine?.setOwner(this.practiceOwner, initialLanguage);
 
     const showPractice = (): void => {
       candidateList.replaceChildren();
@@ -283,12 +355,21 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
 
       let suggestions: readonly Candidate[] = [];
       try {
-        suggestions = engine.suggest({ language: language.value as NativeLanguage, raw, limit: 5 });
+        suggestions = engine?.suggest({ language: language.value as NativeLanguage, raw, limit: 5 }) ?? [];
       } catch {
         // Practice stays fail-safe and local when a bundled lookup is unavailable.
       }
       if (suggestions.length === 0) {
-        candidateList.createEl("p", { text: "No local candidate for this spelling. You can keep the English text." });
+        const status = engine?.status(language.value as NativeLanguage).status;
+        candidateList.createEl("p", {
+          text: status === "preparing"
+            ? "Preparing this language pack. New typing in notes stays Latin while it loads."
+            : status === "failed"
+              ? "This pack is disabled after an initialization failure. Retry it in Language packs."
+              : status === "unavailable"
+                ? "No compiled pack is bundled for this language yet. You can keep the English text."
+                : "No local candidate for this spelling. You can keep the English text.",
+        });
       } else {
         const list = candidateList.createDiv({ cls: "lipi-practice-options" });
         suggestions.forEach((candidate, index) => {
@@ -307,7 +388,44 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
     };
 
     input.addEventListener("input", showPractice);
-    language.addEventListener("change", showPractice);
+    language.addEventListener("change", () => {
+      engine?.setOwner(this.practiceOwner, language.value as NativeLanguage);
+      showPractice();
+    });
+    this.refreshPractice = showPractice;
     showPractice();
+  }
+
+  refreshPackStatuses(): void {
+    const engine = this.plugin.resources;
+    for (const [language, element] of this.packStatusEls) {
+      const status = engine?.status(language).status ?? "unavailable";
+      element.textContent = status === "ready" ? "Ready offline"
+        : status === "preparing" ? "Preparing; typing stays Latin"
+          : status === "failed" ? "Disabled after an engine error"
+            : status === "idle" ? "Bundled; not prepared"
+              : "No compiled pack bundled";
+      const retry = element.parentElement?.querySelector("button");
+      if (retry) (retry as HTMLButtonElement).disabled = status !== "failed";
+    }
+    this.refreshPractice?.();
+  }
+
+  private exportDiagnostics(preview: HTMLTextAreaElement): void {
+    if (!this.plugin.settings.diagnostics) return;
+    const text = this.plugin.resources?.diagnosticsPreview() ?? "{}";
+    preview.value = text;
+    try {
+      const blob = new Blob([text], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = preview.ownerDocument.createElement("a");
+      link.href = url;
+      link.download = "lipi-diagnostics.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      new Notice("Aggregate diagnostics exported. Review the file before sharing it.");
+    } catch {
+      new Notice("Diagnostics could not be exported in this environment. The preview remains available to copy.");
+    }
   }
 }
