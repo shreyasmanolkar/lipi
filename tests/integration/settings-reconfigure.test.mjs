@@ -1,79 +1,154 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EditorState } from "@codemirror/state";
-import { PhoneticTypingView } from "../../editor/phonetic-typing-view.ts";
-import {
-  activeEditorSettingsViewCount,
-  editorSettingsChanged,
-  editorSettingsExtension,
-  reconfigureEditorSettings,
-  settingsFromState,
-} from "../../editor/editor-settings.ts";
+import { EditorView } from "@codemirror/view";
+import { EditorSessions } from "../../editor/phonetic-typing-view.ts";
+import { editorSettingsChanged, settingsFromState } from "../../editor/editor-settings.ts";
+import { sessionInput } from "../../editor/session-field.ts";
 import { createDefaultSettings } from "../../settings.ts";
 
-test("changing settings reconfigures an existing editor without changing note text", () => {
-  const original = createDefaultSettings();
-  const registeredExtension = editorSettingsExtension(original);
-  let state = EditorState.create({
-    doc: "Synthetic note stays exactly as written.",
-    extensions: [registeredExtension],
+function vault(settings = createDefaultSettings()) {
+  let active = null;
+  const metadata = new WeakMap();
+  const owner = new EditorSessions(settings, {
+    editorOf: (state) => metadata.get(state)?.editor ?? null,
+    fileOf: (state) => metadata.get(state)?.file ?? null,
+    activeEditor: () => active?.info.editor ?? null,
   });
-  const transactions = [];
-  const view = {
-    get state() { return state; },
-    dispatch(spec) {
-      const transaction = state.update(spec);
-      transactions.push(transaction);
-      state = transaction.state;
-    },
-  };
-  const instance = new PhoneticTypingView(view);
-  const changed = { ...original, candidatePopup: false, stateScope: "vault" };
+  function pane(file = {}) {
+    const info = { editor: {}, file };
+    let state = EditorState.create({ extensions: owner.extension });
+    const view = {
+      info,
+      transactions: [],
+      get state() { return state; },
+      get session() { return state.field(owner.field); },
+      dispatch(spec) {
+        const transaction = state.update(spec);
+        state = transaction.state;
+        metadata.set(state, info);
+        view.transactions.push(transaction);
+      },
+      type(word) {
+        const from = state.selection.main.head;
+        view.dispatch({
+          changes: { from, insert: word },
+          selection: { anchor: from + word.length },
+          effects: sessionInput.of("letter"),
+        });
+      },
+      focus() { active = view; },
+    };
+    metadata.set(state, info);
+    view.dispatch({});
+    view.destroy = owner.register(view);
+    return view;
+  }
+  return { owner, pane };
+}
 
-  reconfigureEditorSettings(changed);
-  instance.update({ state });
+const hindi = { enabled: true, language: "hi" };
+const marathi = { enabled: true, language: "mr" };
 
-  assert.equal(state.doc.toString(), "Synthetic note stays exactly as written.");
-  assert.equal(settingsFromState(state).candidatePopup, false);
-  assert.equal(settingsFromState(state).stateScope, "vault");
-  assert.equal(transactions.length, 1);
-  assert.equal(transactions[0].docChanged, false);
-  assert.ok(transactions[0].effects.some((effect) => effect.is(editorSettingsChanged)));
+test("settings reconfigure current and future panes with effects only", () => {
+  const { owner, pane } = vault();
+  const current = pane();
+  current.type("Synthetic");
+  const changed = { ...createDefaultSettings(), candidatePopup: false, stateScope: "vault" };
+  owner.reconfigure(changed);
+  const transaction = current.transactions.at(-1);
 
-  const laterPane = EditorState.create({ doc: "New pane", extensions: [registeredExtension] });
-  assert.equal(settingsFromState(laterPane).candidatePopup, false);
-  assert.equal(settingsFromState(laterPane).stateScope, "vault");
-
-  instance.destroy();
-  assert.equal(activeEditorSettingsViewCount(), 0);
+  assert.equal(current.state.doc.toString(), "Synthetic");
+  assert.equal(transaction.docChanged, false);
+  assert.ok(transaction.effects.some((effect) => effect.is(editorSettingsChanged)));
+  assert.equal(settingsFromState(current.state), changed);
+  assert.equal(settingsFromState(pane().state), changed);
 });
 
-test("new panes use the latest settings and repeated teardown leaves no registered views", () => {
-  const defaults = createDefaultSettings();
-  const registeredExtension = editorSettingsExtension(defaults);
-  const configured = { ...defaults, defaultLanguage: "mr", newPaneMode: "native" };
-  reconfigureEditorSettings(configured);
-  const state = EditorState.create({ doc: "New pane", extensions: [registeredExtension] });
-  const instance = new PhoneticTypingView({ state, dispatch() {} });
-  assert.equal(instance.language, "mr");
-  instance.destroy();
+test("same-file panes and detached panes keep independent state; scope shares only mode", () => {
+  const { owner, pane } = vault();
+  const otherVault = vault({ ...createDefaultSettings(), stateScope: "vault" });
+  const file = {};
+  const first = pane(file);
+  const split = pane(file);
+  const detached = pane(file);
+  const unrelated = otherVault.pane(file);
+  assert.equal(owner.setActiveMode(hindi), false);
 
-  const original = createDefaultSettings();
+  first.focus();
+  assert.equal(owner.setActiveMode(hindi), true);
+  first.type("Ram");
+  assert.equal(first.session.phase, "Collecting");
+  assert.equal(split.session.phase, "EN");
+  assert.equal(detached.session.phase, "EN");
 
-  for (let iteration = 0; iteration < 30; iteration += 1) {
-    const extension = editorSettingsExtension(original);
-    let state = EditorState.create({ doc: "Lifecycle probe", extensions: [extension] });
-    const view = {
-      get state() { return state; },
-      dispatch(spec) { state = state.update(spec).state; },
-    };
-    const instance = new PhoneticTypingView(view);
-    assert.equal(activeEditorSettingsViewCount(), 1);
-    instance.destroy();
-    instance.destroy();
-    assert.equal(activeEditorSettingsViewCount(), 0);
+  owner.reconfigure({ ...createDefaultSettings(), stateScope: "vault" });
+  for (const view of [first, split, detached, pane()]) {
+    assert.deepEqual(view.session.mode, hindi);
+    assert.equal(view.session.phase, "Ready");
+    assert.equal(view.session.recovery, null);
   }
+  assert.equal(first.state.doc.toString(), "Ram");
+  detached.type("namaste");
+  assert.equal(detached.session.token.raw, "namaste");
+  assert.equal(split.session.phase, "Ready");
 
-  reconfigureEditorSettings(original);
-  assert.equal(activeEditorSettingsViewCount(), 0);
+  detached.focus();
+  owner.setActiveMode(marathi);
+  assert.deepEqual(first.session.mode, marathi);
+  assert.equal(detached.session.phase, "Ready");
+  assert.equal(unrelated.session.phase, "EN");
+
+  owner.reconfigure(createDefaultSettings());
+  assert.deepEqual(first.session.mode, marathi);
+  assert.deepEqual(split.session.mode, marathi);
+  owner.setActiveMode(hindi);
+  assert.deepEqual(detached.session.mode, hindi);
+  assert.deepEqual(first.session.mode, marathi);
+  assert.equal(pane().session.phase, "EN");
+});
+
+test("file replacement, blur and disposal cancel state without document edits", () => {
+  const { owner, pane } = vault();
+  const view = pane();
+  view.focus();
+  owner.setActiveMode(hindi);
+  view.type("Ram");
+  const [focusEffect] = view.state.facet(EditorView.focusChangeEffect);
+  assert.equal(focusEffect(view.state, true), null);
+  view.dispatch({ effects: focusEffect(view.state, false) });
+  assert.equal(view.session.phase, "Ready");
+
+  view.info.file = {};
+  owner.syncFiles();
+  assert.equal(view.session.phase, "EN");
+  assert.equal(view.state.doc.toString(), "Ram");
+  view.dispatch({ changes: { from: 3, insert: " " }, selection: { anchor: 4 } });
+  owner.setActiveMode(hindi);
+  view.type("namaste");
+  owner.dispose();
+  assert.equal(view.session.phase, "Ready");
+  assert.equal(view.state.doc.toString(), "Ram namaste");
+  assert.equal(owner.setActiveMode(hindi), false);
+  view.destroy();
+  view.destroy();
+});
+
+test("vault mode survives file switches and a disabled native language falls back to EN", () => {
+  const { owner, pane } = vault({ ...createDefaultSettings(), stateScope: "vault" });
+  const view = pane();
+  const closed = pane();
+  closed.destroy();
+  view.focus();
+  owner.setActiveMode(marathi);
+  view.type("Ram");
+  view.info.file = {};
+  view.dispatch({ changes: { from: 0, to: 3, insert: "New note" } });
+  assert.equal(view.session.phase, "Ready");
+  assert.deepEqual(view.session.mode, marathi);
+  assert.equal(closed.session.phase, "EN");
+  const settings = createDefaultSettings();
+  owner.reconfigure({ ...settings, stateScope: "vault", enabledLanguages: ["hi"] });
+  assert.equal(view.session.phase, "EN");
+  assert.equal(pane().session.phase, "EN");
 });
