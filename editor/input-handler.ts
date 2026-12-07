@@ -6,6 +6,7 @@ import { EditorView, ViewPlugin, keymap } from "./cm-view.ts";
 import { deleteCharBackward, isolateHistory } from "./cm-commands.ts";
 import { classifyMarkdownContext } from "./context.ts";
 import { settingsFromState } from "./editor-settings.ts";
+import type { NativeLanguage } from "../settings.ts";
 import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
 import { hasForeignTooltipOwner } from "./candidate-tooltip.ts";
@@ -35,6 +36,11 @@ interface FreshKey {
 }
 
 type InputView = Pick<CMEditorView, "state" | "dispatch" | "composing" | "dom">;
+
+function packReady(engine: LocalEngine, language: NativeLanguage): boolean {
+  const resourceAware = engine as LocalEngine & { status?: (language: NativeLanguage) => { status: string } };
+  return !resourceAware.status || resourceAware.status(language).status === "ready";
+}
 
 function exactTypedInsertion(
   view: InputView,
@@ -172,6 +178,7 @@ export class InputOwnership {
     if (!/^(?:[A-Za-z]|['-])$/.test(text)) return false;
     const isLetter = /^[A-Za-z]$/.test(text);
     const current = this.view.state.field(this.field, false);
+    if (current?.mode.enabled && !packReady(this.engine, current.mode.language)) return false;
     const currentToken = current ? activeSessionToken(current) : null;
     const joiner = !isLetter && current?.phase === "Collecting" && currentToken !== null &&
       this.engine.canContinueToken(current.mode.language, currentToken.raw + text);
@@ -234,6 +241,7 @@ export class InputOwnership {
     const state = this.view.state;
     const session = state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
+    if (!packReady(this.engine, session.mode.language)) return false;
     const token = session.phase === "Collecting" ? session.token : provisionalPeriodToken(session)!;
     const stamp = sessionStamp(session);
     const expectedCursor = session.phase === "ProvisionalPeriod" ? session.periodAt + 1 : token.to;

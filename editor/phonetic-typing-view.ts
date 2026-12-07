@@ -41,7 +41,9 @@ export class EditorSessions {
   private disposed = false;
   private readonly ownership: EditorOwnership;
   private readonly hostApiVersion: string;
+  private readonly engine: LocalEngine;
   private onChange?: () => void;
+  private unsubscribeEngineStatus?: () => void;
   readonly field: ReturnType<typeof createSessionField>;
   readonly extension;
 
@@ -49,9 +51,19 @@ export class EditorSessions {
     this.settings = settings;
     this.ownership = ownership;
     this.hostApiVersion = hostApiVersion;
+    this.engine = engine;
     this.vaultMode = defaultMode(settings);
     const initialMode = () => this.settings.stateScope === "vault" ? this.vaultMode : defaultMode(this.settings);
     this.field = createSessionField(initialMode, initialMode, ownership.fileOf, engine);
+    const resourceEngine = engine as LocalEngine & {
+      setOwner?: (owner: object, language: NativeLanguage | null) => void;
+      status?: (language: NativeLanguage) => { status: string };
+      onStatusChange?: (callback: () => void) => () => void;
+    };
+    this.unsubscribeEngineStatus = resourceEngine.onStatusChange?.(() => {
+      for (const view of this.views) view.dispatch({});
+      this.onChange?.();
+    });
     this.extension = [
       editorSettingsExtension(() => this.settings),
       this.field,
@@ -61,7 +73,7 @@ export class EditorSessions {
       typedInputExtension(this.field, engine, this.hostApiVersion),
       ...(mobileControls ? [mobileControlsExtension(this.field, {
         enabledLanguages: () => this.settings.enabledLanguages,
-        indicator: editorIndicator,
+        indicator: (state, session) => editorIndicator(state, session, resourceEngine.status?.(session.mode.language).status),
         toggle: (view) => this.toggleActive(view),
         setEnglish: (view) => this.setEnglishActive(view),
         setLanguage: (view, language) => this.setLanguageActive(language, view),
@@ -69,9 +81,22 @@ export class EditorSessions {
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
       ViewPlugin.define((view) => {
         const unregister = this.register(view);
+        const resourceOwner = {};
+        let ownedLanguage: NativeLanguage | null = null;
+        const syncPackOwner = (): void => {
+          const session = view.state.field(this.field, false);
+          const nextLanguage = session?.mode.enabled ? session.mode.language : null;
+          if (nextLanguage === ownedLanguage) return;
+          ownedLanguage = nextLanguage;
+          resourceEngine.setOwner?.(resourceOwner, nextLanguage);
+        };
+        syncPackOwner();
         return {
-          update: () => this.onChange?.(),
-          destroy: unregister,
+          update: () => { syncPackOwner(); this.onChange?.(); },
+          destroy: () => {
+            resourceEngine.setOwner?.(resourceOwner, null);
+            unregister();
+          },
         };
       }),
     ];
@@ -104,7 +129,8 @@ export class EditorSessions {
     // dispatch a nested transaction while the view is still updating.
     const view = this.activeView(expected);
     const session = view?.state.field(this.field, false);
-    return view && session ? editorIndicator(view.state, session) : null;
+    const resourceEngine = this.engineStatusProvider();
+    return view && session ? editorIndicator(view.state, session, resourceEngine?.(session.mode.language)) : null;
   }
 
   activeMode(expected?: SessionView): EditorMode | null {
@@ -251,5 +277,12 @@ export class EditorSessions {
     this.disposed = true;
     for (const view of this.views) view.dispatch({ effects: cancelSession.of(null) });
     this.views.clear();
+    this.unsubscribeEngineStatus?.();
+    this.unsubscribeEngineStatus = undefined;
+  }
+
+  private engineStatusProvider(): ((language: NativeLanguage) => string) | undefined {
+    const engine = this.engine as LocalEngine & { status?: (language: NativeLanguage) => { status: string } };
+    return engine.status ? (language) => engine.status!(language).status : undefined;
   }
 }
