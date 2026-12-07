@@ -11,7 +11,12 @@
     "build": "pnpm run typecheck && node esbuild.config.mjs",
     "probe:build": "pnpm run typecheck && node probe/build.mjs",
     "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs",
-    "probe:vim-simulate": "node probe/l04-simulate.mjs"
+    "probe:vim-simulate": "node probe/l04-simulate.mjs",
+    "pack:compile": "node scripts/packs/compile.mjs",
+    "pack:freeze": "node scripts/packs/freeze.mjs",
+    "pack:calibrate": "node scripts/packs/calibrate.mjs",
+    "pack:evaluate": "node scripts/packs/evaluate.mjs",
+    "pack:evaluate-all": "node scripts/packs/evaluate-all.mjs"
   },
   "devDependencies": {
     "@codemirror/commands": "6.8.1",
