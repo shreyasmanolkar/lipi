@@ -1,9 +1,5 @@
-import { Notice, Plugin } from "./host-api.ts";
-import { phoneticTypingView } from "./editor/phonetic-typing-view.ts";
-import {
-  editorSettingsExtension,
-  reconfigureEditorSettings,
-} from "./editor/editor-settings.ts";
+import { editorInfoField, MarkdownView, Notice, Plugin } from "./host-api.ts";
+import { EditorSessions } from "./editor/phonetic-typing-view.ts";
 import {
   createDefaultSettings,
   loadSettingsData,
@@ -18,6 +14,7 @@ export default class PhoneticTypingPlugin extends Plugin {
   hasRecoveryBackup = false;
   recoveryDescription = "";
   private recoveryData: unknown;
+  private editorSessions?: EditorSessions;
   private settingsTab?: PhoneticTypingSettingsTab;
   private saveQueue: Promise<void> = Promise.resolve();
   private storageUnreadable = false;
@@ -60,10 +57,18 @@ export default class PhoneticTypingPlugin extends Plugin {
       }
     }
 
-    this.registerEditorExtension([
-      editorSettingsExtension(this.settings),
-      phoneticTypingView,
-    ]);
+    this.editorSessions = new EditorSessions(this.settings, {
+      editorOf: (state) => state.field(editorInfoField, false)?.editor ?? null,
+      fileOf: (state) => state.field(editorInfoField, false)?.file ?? null,
+      activeEditor: () => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        return view?.getMode() === "source" && view.file ? view.editor : null;
+      },
+    });
+    this.registerEditorExtension(this.editorSessions.extension);
+    const syncEditorFiles = () => this.editorSessions?.syncFiles();
+    this.registerEvent(this.app.workspace.on("file-open", syncEditorFiles));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", syncEditorFiles));
     this.settingsTab = new PhoneticTypingSettingsTab(this.app, this);
     this.addSettingTab(this.settingsTab);
 
@@ -85,7 +90,7 @@ export default class PhoneticTypingPlugin extends Plugin {
 
     this.settings = validated;
     // CM6 reconfiguration applies settings to open panes without changing docs.
-    reconfigureEditorSettings(validated);
+    this.editorSessions?.reconfigure(validated);
     await this.persistSettings();
   }
 
@@ -106,9 +111,8 @@ export default class PhoneticTypingPlugin extends Plugin {
   }
 
   onunload(): void {
-    // Reset the module-scoped defaults before Obsidian removes the extension.
-    // ViewPlugin.destroy unregisters each pane instance from the live-view set.
-    reconfigureEditorSettings(createDefaultSettings());
+    this.editorSessions?.dispose();
+    this.editorSessions = undefined;
     this.settingsTab?.hide();
   }
 
