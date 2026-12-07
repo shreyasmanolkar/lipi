@@ -205,6 +205,19 @@
 	border-block-start: 1px solid var(--background-modifier-border, #767676);
 }
 
+.lipi-pack-description,
+.lipi-pack-status {
+	color: var(--text-muted, #555);
+}
+
+.lipi-diagnostics-preview {
+	box-sizing: border-box;
+	width: min(100%, 48rem);
+	min-height: 8rem;
+	font-family: var(--font-monospace, monospace);
+	font-size: var(--font-smaller, 0.85em);
+}
+
 .lipi-mobile-toggle:focus-visible,
 .lipi-mobile-chooser:focus-visible,
 .lipi-practice-choice:focus-visible,

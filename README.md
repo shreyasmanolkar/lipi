@@ -33,7 +33,7 @@ pnpm run test:cm6
 pnpm run build
 ```
 
-`pnpm run build` type-checks the source, emits `main.js`, and audits the production bundle. The audit fails if Node or Electron runtime imports, bundled Obsidian/CM6/Lezer modules, unapproved external imports, remote resource references, or inconsistent manifest/version mappings are found. The plugin imports host modules through Obsidian's editor-extension registration path; those modules stay external so the host owns their runtime identity.
+`pnpm run build` type-checks the source, embeds any reviewed compiled packs staged at `languages/{hi,mr,ta,bn}/pack.json` (including their `NOTICE.txt` attributions), emits `main.js`, and audits the production bundle. Those assets are embedded in the ordinary `main.js` install artifact, so runtime initialization uses no network or extra asset fetch. The audit fails if Node or Electron runtime imports, bundled Obsidian/CM6/Lezer modules, unapproved external imports, remote resource references, a bundle over 8 MiB, or inconsistent manifest/version mappings are found. If a pack asset is absent, the build reports that language as Latin-only; this repository currently has no cleared release packs. The plugin imports host modules through Obsidian's editor-extension registration path; those modules stay external so the host owns their runtime identity.
 
 The disposable vault under [tests/fixtures/vault](tests/fixtures/vault) contains synthetic Markdown only. Build the plugin, copy the fixture and install the output into a temporary vault:
 
@@ -42,7 +42,7 @@ pnpm run build
 mkdir -p /tmp/lipi-synthetic-vault
 cp -R tests/fixtures/vault/. /tmp/lipi-synthetic-vault/
 mkdir -p /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-typing
-cp main.js manifest.json /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-typing/
+cp main.js manifest.json styles.css /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-typing/
 ```
 
 Open `/tmp/lipi-synthetic-vault` in Obsidian, enable **Phonetic Typing**, and use `Plugin smoke.md` in Source and Live Preview. Type, use Undo/Redo, open a split, disable the plugin, continue editing, and re-enable it. Normal editor input and history must keep working in every state. Repeat after restarting Obsidian if verifying unload behavior.

@@ -11,6 +11,8 @@ import {
 } from "./settings.ts";
 import { PhoneticTypingSettingsTab } from "./ui/settings-tab.ts";
 import { LANGUAGE_NAMES } from "./ui/editor-indicator.ts";
+import { BUNDLED_PACKS } from "./engine/bundled-packs.ts";
+import { createManagedLocalEngine, type ManagedLocalEngine } from "./engine/pack-runtime.ts";
 
 export default class PhoneticTypingPlugin extends Plugin {
   settings: PluginSettings = createDefaultSettings();
@@ -19,6 +21,8 @@ export default class PhoneticTypingPlugin extends Plugin {
   private recoveryData: unknown;
   private editorSessions?: EditorSessions;
   private settingsTab?: PhoneticTypingSettingsTab;
+  private packEngine?: ManagedLocalEngine;
+  private unsubscribePackStatus?: () => void;
   private statusPill?: HTMLElement;
   private ribbonIcon?: HTMLElement;
   private saveQueue: Promise<void> = Promise.resolve();
@@ -34,6 +38,10 @@ export default class PhoneticTypingPlugin extends Plugin {
 
   get settingsPersistenceBlocked(): boolean {
     return this.storageUnreadable;
+  }
+
+  get resources(): ManagedLocalEngine | undefined {
+    return this.packEngine;
   }
 
   async onload(): Promise<void> {
@@ -52,6 +60,8 @@ export default class PhoneticTypingPlugin extends Plugin {
     }
 
     this.settings = loaded.settings;
+    this.packEngine = createManagedLocalEngine(BUNDLED_PACKS);
+    this.packEngine.setDiagnosticsEnabled(this.settings.diagnostics);
     if (Object.prototype.hasOwnProperty.call(loaded, "recoveryData")) {
       this.hasRecoveryBackup = true;
       this.recoveryData = loaded.recoveryData;
@@ -69,7 +79,7 @@ export default class PhoneticTypingPlugin extends Plugin {
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         return view?.getMode() === "source" && view.file ? view.editor : null;
       },
-    }, apiVersion, undefined, Platform.isMobile);
+    }, apiVersion, this.packEngine, Platform.isMobile);
     this.registerEditorExtension(this.editorSessions.extension);
 
     this.addRibbonControls();
@@ -159,6 +169,7 @@ export default class PhoneticTypingPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("active-leaf-change", syncEditorFiles));
     this.settingsTab = new PhoneticTypingSettingsTab(this.app, this);
     this.addSettingTab(this.settingsTab);
+    this.unsubscribePackStatus = this.packEngine.onStatusChange(() => this.settingsTab?.refreshPackStatuses());
 
     if (loaded.needsSave) {
       try {
@@ -177,6 +188,7 @@ export default class PhoneticTypingPlugin extends Plugin {
     if (!validated) throw new TypeError("Settings did not pass validation");
 
     this.settings = validated;
+    this.packEngine?.setDiagnosticsEnabled(validated.diagnostics);
     // CM6 reconfiguration applies settings to open panes without changing docs.
     this.editorSessions?.reconfigure(validated);
     await this.persistSettings();
@@ -205,6 +217,10 @@ export default class PhoneticTypingPlugin extends Plugin {
   onunload(): void {
     this.editorSessions?.dispose();
     this.editorSessions = undefined;
+    this.unsubscribePackStatus?.();
+    this.unsubscribePackStatus = undefined;
+    this.packEngine?.dispose();
+    this.packEngine = undefined;
     this.settingsTab?.hide();
   }
 

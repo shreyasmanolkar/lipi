@@ -8,6 +8,40 @@ const readJson = async (path) => JSON.parse(await readFile(new URL(path, root), 
 const packageJson = await readJson("package.json");
 const manifest = await readJson("manifest.json");
 const versions = await readJson("versions.json");
+const packLanguages = ["hi", "mr", "ta", "bn"];
+const bundledPacks = [];
+const bundledNotices = {};
+const bundledPackBytes = new Map();
+const bundledNoticeBytes = new Map();
+const bundledPackIds = new Set();
+const bundledRankingPolicies = new Set();
+for (const language of packLanguages) {
+  const assetPath = `languages/${language}/pack.json`;
+  let bytes;
+  try {
+    bytes = await readFile(new URL(assetPath, root));
+  } catch (error) {
+    if (error?.code === "ENOENT") continue;
+    throw error;
+  }
+  const pack = JSON.parse(bytes.toString("utf8"));
+  if (!pack || pack.language !== language) {
+    throw new Error(`Bundle audit: ${assetPath} must contain language ${language}`);
+  }
+  if (typeof pack.id !== "string" || !pack.rankingPolicy || typeof pack.rankingPolicy.id !== "string" || typeof pack.rankingPolicy.version !== "string") {
+    throw new Error(`Bundle audit: ${assetPath} has malformed pack or ranking-policy identity`);
+  }
+  if (bundledPackIds.has(pack.id)) throw new Error(`Bundle audit: duplicate pack id for ${language}`);
+  const policyKey = `${pack.rankingPolicy.id}@${pack.rankingPolicy.version}`;
+  if (bundledRankingPolicies.has(policyKey)) throw new Error(`Bundle audit: duplicate ranking policy for ${language}`);
+  const notice = await readFile(new URL(`languages/${language}/NOTICE.txt`, root));
+  bundledPackIds.add(pack.id);
+  bundledRankingPolicies.add(policyKey);
+  bundledPacks.push(pack);
+  bundledPackBytes.set(language, bytes.byteLength);
+  bundledNotices[language] = notice.toString("utf8");
+  bundledNoticeBytes.set(language, notice.byteLength);
+}
 
 const hostModules = [
   "obsidian",
@@ -95,6 +129,10 @@ function auditBundle(result) {
   const javascript = result.outputFiles.find((file) => file.path === outputFile);
   if (!javascript) throw new Error(`Bundle output was not produced at ${outputFile}`);
   const bundleText = javascript.text;
+  const mainJsBytes = javascript.contents.byteLength;
+  if (mainJsBytes > 8 * 1024 * 1024) {
+    throw new Error(`Bundle audit: main.js exceeds the 8 MiB unpacked package target (${mainJsBytes} bytes)`);
+  }
   const remoteResourceReferences = [...bundleText.matchAll(/\bhttps?:\/\/[^\s"'`)>]+/g)]
     .map(([match]) => match);
   if (remoteResourceReferences.length > 0) {
@@ -124,6 +162,10 @@ function auditBundle(result) {
     remoteResourceReferences: 0,
     pluginVersion: manifest.version,
     minimumAppVersion: manifest.minAppVersion,
+    bundledLanguages: bundledPacks.map((pack) => pack.language),
+    packAssetBytes: [...bundledPackBytes.values()].reduce((sum, size) => sum + size, 0),
+    packNoticeBytes: [...bundledNoticeBytes.values()].reduce((sum, size) => sum + size, 0),
+    mainJsBytes,
   };
 }
 
@@ -140,6 +182,15 @@ const result = await build({
   sourcemap: false,
   treeShaking: true,
   logLevel: "info",
+  plugins: [{
+    name: "bundle-compiled-language-packs",
+    setup(build) {
+      build.onLoad({ filter: /[\\/]engine[\\/]bundled-packs\.ts$/ }, () => ({
+        contents: `export const BUNDLED_PACKS = ${JSON.stringify(bundledPacks)};\nexport const BUNDLED_PACK_NOTICES = ${JSON.stringify(bundledNotices)};`,
+        loader: "ts",
+      }));
+    },
+  }],
 });
 
 const audit = auditBundle(result);
@@ -148,3 +199,7 @@ const javascript = result.outputFiles.find((file) => file.path === outputFile);
 await writeFile(outputFile, javascript.contents);
 console.info(`Production bundle written to ${outputFile}`);
 console.info(`Bundle audit passed: ${JSON.stringify(audit)}`);
+if (bundledPacks.length !== packLanguages.length) {
+  const missing = packLanguages.filter((language) => !bundledPackBytes.has(language));
+  console.warn(`No compiled release asset found for: ${missing.join(", ")}. Those languages remain Latin-only.`);
+}
