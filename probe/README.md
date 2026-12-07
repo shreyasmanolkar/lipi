@@ -77,6 +77,12 @@ Run `pnpm run probe:simulate` and open `probe/dist/l03-simulation.html` in a bro
 
 Use your browser's responsive device mode to try the touch preview at phone sizes. Enable touch emulation and try 390 × 844 and 412 × 915 CSS pixels. Type `namaste` before the marker, reduce the viewport height, and tap a candidate. Check that the strip follows the viewport and the caret stays in the editor. The scripted input orders are hypotheses common to the mobile investigation. Browser device mode approximates dimensions and touch. Physical iOS and Android runs supply the native keyboard ordering and satisfy the L03 acceptance gate.
 
+## L19 candidate tooltip browser probe
+
+Run `pnpm run probe:l19-tooltip` and open `probe/dist/l19-tooltip.html` in Chromium. It mounts the production candidate tooltip extension with synthetic candidates in the main document and an iframe. The result panel checks manual opening with automatic popup disabled, listbox/options semantics, safe candidate text rendering, Obsidian theme colors, polite keyboard-selection announcements, 44 CSS-pixel rows, touch selection without an added delimiter or editor blur, scroll cancellation, and tooltip ownership by the iframe document.
+
+The iframe checks owner-document separation and independent editor sessions; it does not replace an Obsidian popout-window run. Screen-reader behavior still needs manual VoiceOver/NVDA/TalkBack checks, and mobile event ordering still needs physical iOS/Android verification under L24.
+
 ## Build layout reference
 
 The probe follows the [official Obsidian sample plugin](https://github.com/obsidianmd/obsidian-sample-plugin): TypeScript entry point, manifest, lockfile-backed tools, and esbuild CommonJS bundle. Its build externalizes `obsidian`, Electron, CodeMirror, Lezer, and Node builtins using the sample's `esbuild.config.mjs` external list. The probe imports `obsidian`, `@codemirror/state`, `@codemirror/view`, and `@codemirror/commands` at runtime. It accesses editor ownership through public `editorInfoField` and `Workspace.getActiveViewOfType(MarkdownView)` APIs. The L02 candidate panel and keydown instrumentation are isolated to the disposable probe and are not part of the production scaffold.
