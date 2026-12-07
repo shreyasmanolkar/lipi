@@ -3,12 +3,14 @@ import test from "node:test";
 import { StreamLanguage } from "@codemirror/language";
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { history, redo, undo } from "@codemirror/commands";
+import { showTooltip } from "../../editor/cm-view.ts";
 import { InputOwnership } from "../../editor/input-handler.ts";
 import { markdownContextField } from "../../editor/context.ts";
 import {
   activeSessionToken,
   createSessionField,
 } from "../../editor/session-field.ts";
+import { PINNED_VIM_HOST_API_VERSION } from "../../editor/vim-mode.ts";
 
 const proseLanguage = StreamLanguage.define({
   token(stream) {
@@ -17,23 +19,32 @@ const proseLanguage = StreamLanguage.define({
   },
 });
 
-function editor(doc = "", selection = { anchor: doc.length }) {
+function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "", foreignTooltip = false) {
   const mode = () => ({ enabled: true, language: "hi" });
   const field = createSessionField(mode, mode, () => null);
+  const otherTooltip = { pos: 0, create: () => ({ dom: undefined }) };
   let state = EditorState.create({
     doc,
     selection,
-    extensions: [field, markdownContextField, proseLanguage, history(), EditorState.allowMultipleSelections.of(true)],
+    extensions: [
+      field,
+      markdownContextField,
+      proseLanguage,
+      history(),
+      EditorState.allowMultipleSelections.of(true),
+      ...(foreignTooltip ? [showTooltip.of(otherTooltip)] : []),
+    ],
   });
   const view = {
     get state() { return state; },
     composing: false,
     dom: { contains: () => true },
+    scrollDOM: { classList: { contains: () => false } },
     dispatch(spec) {
       state = spec instanceof Transaction ? spec.state : state.update(spec).state;
     },
   };
-  const owner = new InputOwnership(view, field, false);
+  const owner = new InputOwnership(view, field, false, undefined, hostApiVersion);
   return {
     state: () => state,
     view,
@@ -162,6 +173,66 @@ test("a composition transaction before compositionend does not settle ownership 
   });
   assert.equal(view.type("r"), true);
   assert.equal(view.state().doc.toString(), "नम r");
+});
+
+test("Vim modes guard typed input, boundaries, candidate keys and first Escape", () => {
+  const current = editor("", { anchor: 0 }, PINNED_VIM_HOST_API_VERSION);
+  current.view.cm = {
+    state: { vim: { mode: "insert", insertMode: true, visualMode: false, insertModeReturn: false }, overwrite: false },
+    on() {},
+    off() {},
+  };
+  for (const character of "namaste") assert.equal(current.type(character), true);
+
+  current.view.cm.state.vim = { mode: "normal", insertMode: false, visualMode: false, insertModeReturn: false };
+  const unmodifiedEscape = {
+    key: "Escape", isComposing: false, keyCode: 27,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+  };
+  assert.equal(current.owner.handleEscape(unmodifiedEscape), false, "Normal-mode Escape stays with Vim");
+  assert.equal(current.owner.handleEnter({ key: "Enter" }), false, "Normal-mode Enter stays with Vim");
+  assert.equal(current.owner.handleTab(), false, "Normal-mode Tab stays with Vim");
+  assert.equal(current.owner.handleBackspace(), false, "Normal-mode deletion stays with Vim");
+
+  current.view.cm.state.vim = { mode: "insert", insertMode: true, visualMode: false, insertModeReturn: false };
+  assert.equal(current.owner.handleEscape(unmodifiedEscape), true, "Insert-mode Escape dismisses the candidate state");
+  assert.equal(current.state().doc.toString(), "namaste");
+  assert.equal(current.state().field(current.field).phase, "Literal");
+  assert.equal(unmodifiedEscape.defaultPrevented, undefined, "the event is not cancelled, so Vim sees the same Escape");
+});
+
+test("unknown or unpinned Vim state fails closed while an absent Vim adapter remains ordinary input", () => {
+  const unknown = editor("", { anchor: 0 }, PINNED_VIM_HOST_API_VERSION);
+  unknown.view.scrollDOM.classList.contains = (name) => name === "cm-vimMode";
+  assert.equal(unknown.type("n"), false);
+  assert.equal(unknown.state().doc.toString(), "n");
+  assert.equal(unknown.state().field(unknown.field).phase, "Ready");
+
+  const unpinned = editor("", { anchor: 0 }, "1.15.1");
+  unpinned.view.cm = {
+    state: { vim: { mode: "insert", insertMode: true, visualMode: false, insertModeReturn: false }, overwrite: false },
+    on() {},
+    off() {},
+  };
+  assert.equal(unpinned.type("n"), false);
+  assert.equal(unpinned.state().doc.toString(), "n");
+
+  const plain = editor();
+  assert.equal(plain.type("n"), true);
+});
+
+test("an active host suggestion tooltip keeps Enter and Escape", () => {
+  const current = editor("", { anchor: 0 }, "", true);
+  for (const character of "namaste") assert.equal(current.type(character), true);
+  const plainEvent = {
+    key: "Enter", isComposing: false, keyCode: 13,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+  };
+  assert.equal(current.owner.handleEnter(plainEvent), false);
+  assert.equal(current.state().doc.toString(), "namaste");
+  assert.equal(current.state().field(current.field).phase, "Collecting");
+  assert.equal(current.owner.handleEscape({ ...plainEvent, key: "Escape", keyCode: 27 }), false);
+  assert.equal(current.state().field(current.field).phase, "Collecting");
 });
 
 test("an untagged post-composition edit resumes only with a matching distinct key", () => {

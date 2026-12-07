@@ -137,7 +137,7 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Candidate popup")
-      .setDesc("Show local candidate choices while typing.")
+      .setDesc("Show local candidate choices while typing. When hidden, use Open candidate list for current word to open it manually.")
       .addToggle((toggle) => {
         toggle.setValue(settings.candidatePopup);
         toggle.onChange((value) => update((current) => ({ ...current, candidatePopup: value })));
@@ -145,7 +145,7 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Candidate navigation keys")
-      .setDesc("Allow candidate navigation keys when a candidate session owns input.")
+      .setDesc("Let this popup use arrows, Tab and gated 1–5 keys. Disable for host completion, snippets or editor shortcut conflicts.")
       .addToggle((toggle) => {
         toggle.setValue(settings.candidateNavigationKeys);
         toggle.onChange((value) => update((current) => ({ ...current, candidateNavigationKeys: value })));

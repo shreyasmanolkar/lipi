@@ -3,7 +3,7 @@ import test from "node:test";
 import { StreamLanguage } from "@codemirror/language";
 import { EditorState, Transaction } from "@codemirror/state";
 import { showTooltip } from "../../editor/cm-view.ts";
-import { candidateTooltipExtension, chooseCandidateRow, moveCandidateSelection, requestCandidatePopup } from "../../editor/candidate-tooltip.ts";
+import { candidateTooltipExtension, chooseCandidateRow, hasForeignTooltipOwner, moveCandidateSelection, requestCandidatePopup, selectCandidateNumber } from "../../editor/candidate-tooltip.ts";
 import { markdownContextField } from "../../editor/context.ts";
 import { editorSettingsExtension } from "../../editor/editor-settings.ts";
 import { createSessionField, sessionInput } from "../../editor/session-field.ts";
@@ -25,16 +25,23 @@ function makeEngine() {
   };
 }
 
-function editor({ popup = true } = {}) {
-  const settings = { ...createDefaultSettings(), candidatePopup: popup };
+function editor({ popup = true, navigationKeys = true, numberMode = "after-navigation", foreignTooltip = false } = {}) {
+  const settings = {
+    ...createDefaultSettings(),
+    candidatePopup: popup,
+    candidateNavigationKeys: navigationKeys,
+    candidateNumberMode: numberMode,
+  };
   const mode = () => ({ enabled: true, language: "hi" });
   const field = createSessionField(mode, mode, () => null, makeEngine());
+  const otherTooltip = { pos: 0, create: () => ({ dom: globalThis.document?.createElement("div") }) };
   let state = EditorState.create({
     extensions: [
       field,
       editorSettingsExtension(() => settings),
       markdownContextField,
       proseLanguage,
+      ...(foreignTooltip ? [showTooltip.of(otherTooltip)] : []),
       candidateTooltipExtension(field),
     ],
   });
@@ -54,7 +61,7 @@ function editor({ popup = true } = {}) {
       });
     }
   }
-  return { field, view, type };
+  return { field, view, type, otherTooltip };
 }
 
 const plainArrowEvent = {
@@ -122,4 +129,59 @@ test("modified navigation keys pass through", () => {
   current.type("namaste");
   assert.equal(moveCandidateSelection(current.view, current.field, 1, { ...plainArrowEvent, ctrlKey: true }), false);
   assert.equal(current.view.state.field(current.field).activeCandidateIndex, null);
+});
+
+test("default number gating leaves version-like digits and unavailable candidate numbers untouched", () => {
+  const current = editor();
+  current.type("version");
+  assert.equal(selectCandidateNumber(current.view, current.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), false);
+  current.view.dispatch({
+    changes: { from: 7, insert: "2" },
+    selection: { anchor: 8 },
+    annotations: Transaction.userEvent.of("input.type"),
+  });
+  assert.equal(current.view.state.doc.toString(), "version2");
+
+  const unavailable = editor();
+  unavailable.type("namaste");
+  assert.equal(moveCandidateSelection(unavailable.view, unavailable.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), true);
+  assert.equal(selectCandidateNumber(unavailable.view, unavailable.field, { ...plainArrowEvent, key: "3", keyCode: 51 }), false);
+  assert.equal(unavailable.view.state.doc.toString(), "namaste");
+});
+
+test("number selection commits only after navigation or in direct mode", () => {
+  const afterNavigation = editor();
+  afterNavigation.type("namaste");
+  assert.equal(selectCandidateNumber(afterNavigation.view, afterNavigation.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), false);
+  assert.equal(moveCandidateSelection(afterNavigation.view, afterNavigation.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), true);
+  assert.equal(selectCandidateNumber(afterNavigation.view, afterNavigation.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), true);
+  assert.equal(afterNavigation.view.state.doc.toString(), candidates[1].text);
+
+  const direct = editor({ numberMode: "direct" });
+  direct.type("namaste");
+  assert.equal(selectCandidateNumber(direct.view, direct.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), true);
+  assert.equal(direct.view.state.doc.toString(), candidates[1].text);
+  assert.equal(selectCandidateNumber(direct.view, direct.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), false);
+});
+
+test("manual popup enables navigation while disabled navigation keys and host tooltips retain ownership", () => {
+  const manual = editor({ popup: false });
+  manual.type("namaste");
+  assert.equal(moveCandidateSelection(manual.view, manual.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), false);
+  assert.equal(requestCandidatePopup(manual.view, manual.field), true);
+  assert.equal(moveCandidateSelection(manual.view, manual.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), true);
+
+  const disabled = editor({ navigationKeys: false });
+  disabled.type("namaste");
+  assert.equal(moveCandidateSelection(disabled.view, disabled.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), false);
+  assert.equal(selectCandidateNumber(disabled.view, disabled.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), false);
+
+  const hostOwned = editor({ foreignTooltip: true });
+  hostOwned.type("namaste");
+  assert.equal(hasForeignTooltipOwner(hostOwned.view.state), true);
+  assert.equal(hostOwned.view.state.facet(showTooltip).filter(Boolean).includes(hostOwned.otherTooltip), true);
+  assert.equal(hostOwned.view.state.facet(showTooltip).filter(Boolean).length, 1, "the candidate tooltip stays suppressed");
+  assert.equal(moveCandidateSelection(hostOwned.view, hostOwned.field, 1, { ...plainArrowEvent, key: "ArrowDown" }), false);
+  assert.equal(selectCandidateNumber(hostOwned.view, hostOwned.field, { ...plainArrowEvent, key: "2", keyCode: 50 }), false);
+  assert.equal(chooseCandidateRow(hostOwned.view, hostOwned.field, 0), false);
 });
