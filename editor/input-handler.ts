@@ -8,7 +8,9 @@ import { classifyMarkdownContext } from "./context.ts";
 import { settingsFromState } from "./editor-settings.ts";
 import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
+import { hasForeignTooltipOwner } from "./candidate-tooltip.ts";
 import { cancelLiveSession, commitExplicitCandidate, dispatchCommit, isBoundaryText, pluginOrigin, revertLastConversion, stageProvisionalPeriod } from "./commit-builder.ts";
+import { allowsTransliteration, vimModeForView } from "./vim-mode.ts";
 import {
   activeSessionToken,
   automaticCandidate,
@@ -82,6 +84,7 @@ export class InputOwnership {
   private readonly view: InputView;
   private readonly field: SessionField;
   private readonly engine: LocalEngine;
+  private readonly hostApiVersion: string;
   private phase: GuardPhase = "idle";
   private sawPostEndCompositionTransaction = false;
   private pauseBeforeComposition: string | null = null;
@@ -97,10 +100,12 @@ export class InputOwnership {
     field: SessionField,
     listenForDomEvents = true,
     engine: LocalEngine = createLocalEngine(),
+    hostApiVersion = "",
   ) {
     this.view = view;
     this.field = field;
     this.engine = engine;
+    this.hostApiVersion = hostApiVersion;
     this.onCompositionStart = () => this.startComposition();
     this.onCompositionEnd = () => this.endComposition();
     this.onKeyDown = (event) => {
@@ -120,7 +125,7 @@ export class InputOwnership {
   }
 
   startComposition(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !this.inputAllowed()) return;
     const session = this.view.state.field(this.field, false);
     this.pauseBeforeComposition = session?.pauseReason === "composition" ? null : session?.pauseReason ?? null;
     this.generation += 1;
@@ -138,7 +143,7 @@ export class InputOwnership {
 
   recordFreshKey(event: KeyboardEvent): void {
     this.freshKey = null;
-    if (this.destroyed || this.phase !== "settling" || event.isComposing || event.repeat ||
+    if (this.destroyed || !this.inputAllowed() || this.phase !== "settling" || event.isComposing || event.repeat ||
         !event.isTrusted || event.ctrlKey || event.metaKey || event.altKey || !/^[A-Za-z]$/.test(event.key)) return;
     const target = event.target;
     if (target && !this.view.dom.contains(target as Node)) return;
@@ -162,7 +167,7 @@ export class InputOwnership {
   }
 
   handleInput(from: number, to: number, text: string, insert: () => Transaction): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing) return false;
 
     if (!/^(?:[A-Za-z]|['-])$/.test(text)) return false;
     const isLetter = /^[A-Za-z]$/.test(text);
@@ -225,7 +230,7 @@ export class InputOwnership {
 
   /** Transform one normal input delimiter while retaining its exact host insertion. */
   handleBoundaryInput(from: number, to: number, text: string, insert: () => Transaction): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing || !isBoundaryText(text)) return false;
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing || !isBoundaryText(text)) return false;
     const state = this.view.state;
     const session = state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
@@ -259,7 +264,9 @@ export class InputOwnership {
 
   /** Commit before the host's Enter binding runs, then leave that event untouched. */
   handleEnter(event?: KeyboardEvent): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing || event?.isComposing || event?.keyCode === 229) return false;
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing ||
+        event?.isComposing || event?.keyCode === 229 || event?.defaultPrevented || modified(event) ||
+        hasForeignTooltipOwner(this.view.state)) return false;
     const session = this.view.state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "Literal" && session.phase !== "ProvisionalPeriod")) return false;
     if ((session.phase === "Collecting" || session.phase === "ProvisionalPeriod") &&
@@ -282,7 +289,9 @@ export class InputOwnership {
 
   /** Mark the active raw token literal while allowing Escape to reach the host. */
   handleEscape(event?: KeyboardEvent): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing || event?.isComposing || event?.keyCode === 229) return false;
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing ||
+        event?.isComposing || event?.keyCode === 229 || event?.defaultPrevented || modified(event) ||
+        hasForeignTooltipOwner(this.view.state)) return false;
     const session = this.view.state.field(this.field, false);
     if (!session) return false;
     if (session.phase === "ProvisionalPeriod") {
@@ -297,12 +306,14 @@ export class InputOwnership {
   }
 
   /** Lowest-priority Tab ownership: a selected visible row commits; hidden mode delegates Tab. */
-  handleTab(): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
+  handleTab(event?: KeyboardEvent): boolean {
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing ||
+        modified(event) || event?.isComposing || event?.keyCode === 229 || hasForeignTooltipOwner(this.view.state)) return false;
     const session = this.view.state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
     const popupVisible = settingsFromState(this.view.state).candidatePopup || session.manualPopup;
     if (popupVisible) {
+      if (!settingsFromState(this.view.state).candidateNavigationKeys) return false;
       if (session.activeCandidateIndex === session.candidates.length) {
         const stamp = sessionStamp(session);
         if (!stamp) return false;
@@ -325,7 +336,7 @@ export class InputOwnership {
 
   /** Own only active Latin deletion and a validated smart recovery; otherwise delegate. */
   handleBackspace(): boolean {
-    if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
+    if (this.destroyed || !this.inputAllowed() || this.phase === "composing" || this.view.composing) return false;
     const state = this.view.state;
     const session = state.field(this.field, false);
     if (!session || state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
@@ -360,7 +371,7 @@ export class InputOwnership {
   private scheduleResume(requireComposition = true): void {
     const generation = this.generation;
     queueMicrotask(() => {
-      if (this.destroyed || generation !== this.generation || this.phase !== "settling" ||
+      if (this.destroyed || !this.inputAllowed() || generation !== this.generation || this.phase !== "settling" ||
           this.view.composing || (requireComposition && !this.sawPostEndCompositionTransaction)) return;
       this.phase = "idle";
       this.freshKey = null;
@@ -370,6 +381,14 @@ export class InputOwnership {
       }
     });
   }
+
+  private inputAllowed(): boolean {
+    return allowsTransliteration(vimModeForView(this.view as CMEditorView, this.hostApiVersion));
+  }
+}
+
+function modified(event?: KeyboardEvent): boolean {
+  return Boolean(event && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey));
 }
 
 function deleteBackwardWithSession(view: InputView, field: SessionField): boolean {
@@ -403,8 +422,8 @@ function deleteBackwardWithSession(view: InputView, field: SessionField): boolea
   return deleteCharBackward(target);
 }
 
-export function typedInputExtension(field: SessionField, engine: LocalEngine = createLocalEngine()) {
-  const ownerPlugin = ViewPlugin.define((view) => new InputOwnership(view, field, true, engine));
+export function typedInputExtension(field: SessionField, engine: LocalEngine = createLocalEngine(), hostApiVersion = "") {
+  const ownerPlugin = ViewPlugin.define((view) => new InputOwnership(view, field, true, engine, hostApiVersion));
   return [
     ownerPlugin,
     EditorView.inputHandler.of((view, from, to, text, insert) => {

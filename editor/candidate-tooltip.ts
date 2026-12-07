@@ -1,8 +1,10 @@
-import { StateField } from "./cm-state.ts";
-import { EditorView, repositionTooltips, showTooltip, tooltips, type Tooltip } from "./cm-view.ts";
+import { Prec, StateField } from "./cm-state.ts";
+import { EditorView, keymap, repositionTooltips, showTooltip, tooltips, type Tooltip } from "./cm-view.ts";
 import type { EditorState } from "@codemirror/state";
+import type { EditorView as CMEditorView } from "@codemirror/view";
 import { commitExplicitCandidate } from "./commit-builder.ts";
 import { settingsFromState } from "./editor-settings.ts";
+import { allowsTransliteration, vimModeForView } from "./vim-mode.ts";
 import {
   keepLiteral,
   openCandidatePopup,
@@ -29,6 +31,7 @@ const LANGUAGE_TAGS = {
 } as const;
 
 let tooltipSequence = 0;
+const ownedTooltips = new WeakSet<object>();
 
 function isLiveSession(session: SessionState | undefined): session is Extract<SessionState, { phase: "Collecting" | "ProvisionalPeriod" }> {
   return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
@@ -38,13 +41,26 @@ export function candidatePopupVisible(session: SessionState | undefined, enabled
   return isLiveSession(session) && (enabled || session.manualPopup);
 }
 
-export function moveCandidateSelection(view: CandidateView, field: SessionField, delta: -1 | 1, event: KeyboardEvent): boolean {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return false;
+export function hasForeignTooltipOwner(state: EditorState): boolean {
+  return state.facet(showTooltip).some((tooltip) => tooltip !== null && !ownedTooltips.has(tooltip));
+}
+
+function unmodified(event: KeyboardEvent): boolean {
+  return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+}
+
+function navigateCandidateSelection(
+  view: CandidateView,
+  field: SessionField,
+  delta: -1 | 1,
+  hostApiVersion: string,
+): boolean {
+  if (!allowsTransliteration(vimModeForView(view as CMEditorView, hostApiVersion))) return false;
   const state = view.state;
   const session = state.field(field, false);
   const settings = settingsFromState(state);
   if (!isLiveSession(session) || !settings.candidateNavigationKeys ||
-      !candidatePopupVisible(session, settings.candidatePopup) || state.readOnly) return false;
+      !candidatePopupVisible(session, settings.candidatePopup) || state.readOnly || hasForeignTooltipOwner(state)) return false;
 
   const stamp = sessionStamp(session);
   if (!stamp) return false;
@@ -56,6 +72,55 @@ export function moveCandidateSelection(view: CandidateView, field: SessionField,
   if (index === current) return true;
   view.dispatch({ effects: selectCandidateRow.of({ stamp, index }) });
   return true;
+}
+
+export function moveCandidateSelection(
+  view: CandidateView,
+  field: SessionField,
+  delta: -1 | 1,
+  event: KeyboardEvent,
+  hostApiVersion = "",
+): boolean {
+  if (!unmodified(event)) return false;
+  return navigateCandidateSelection(view, field, delta, hostApiVersion);
+}
+
+function selectCandidateIndex(
+  view: CandidateView,
+  field: SessionField,
+  index: number,
+  hostApiVersion: string,
+): boolean {
+  if (!allowsTransliteration(vimModeForView(view as CMEditorView, hostApiVersion))) return false;
+  const state = view.state;
+  const session = state.field(field, false);
+  const settings = settingsFromState(state);
+  if (!isLiveSession(session) || state.readOnly || !settings.candidateNavigationKeys ||
+      !candidatePopupVisible(session, settings.candidatePopup) || hasForeignTooltipOwner(state)) return false;
+  if (settings.candidateNumberMode !== "direct" && session.activeCandidateIndex === null) return false;
+  if (index >= session.candidates.length) return false;
+  return chooseCandidateRow(view, field, index);
+}
+
+export function selectCandidateNumber(
+  view: CandidateView,
+  field: SessionField,
+  event: KeyboardEvent,
+  hostApiVersion = "",
+): boolean {
+  if (!unmodified(event) || !/^[1-5]$/.test(event.key)) return false;
+  return selectCandidateIndex(view, field, Number(event.key) - 1, hostApiVersion);
+}
+
+export function candidateKeymapExtension(field: SessionField, hostApiVersion = "") {
+  return Prec.lowest(keymap.of([
+    { key: "ArrowDown", run: (view) => navigateCandidateSelection(view, field, 1, hostApiVersion) },
+    { key: "ArrowUp", run: (view) => navigateCandidateSelection(view, field, -1, hostApiVersion) },
+    ...["1", "2", "3", "4", "5"].map((key) => ({
+      key,
+      run: (view: CMEditorView) => selectCandidateIndex(view, field, Number(key) - 1, hostApiVersion),
+    })),
+  ]));
 }
 
 function renderTooltip(field: SessionField, listbox: HTMLElement, liveRegion: HTMLElement,
@@ -127,10 +192,16 @@ function renderTooltip(field: SessionField, listbox: HTMLElement, liveRegion: HT
   if (liveRegion.textContent !== announcement) liveRegion.textContent = announcement;
 }
 
-function makeTooltip(state: EditorState, field: SessionField, create: Tooltip["create"]): Tooltip | null {
+function makeTooltip(
+  state: EditorState,
+  field: SessionField,
+  create: Tooltip["create"],
+  foreignTooltipActive = false,
+): Tooltip | null {
   const session = state.field(field, false);
-  if (!isLiveSession(session) || !candidatePopupVisible(session, settingsFromState(state).candidatePopup)) return null;
-  return {
+  if (!isLiveSession(session) || !candidatePopupVisible(session, settingsFromState(state).candidatePopup) ||
+      foreignTooltipActive) return null;
+  const tooltip: Tooltip = {
     pos: session.token.to,
     end: session.token.to,
     create,
@@ -140,9 +211,11 @@ function makeTooltip(state: EditorState, field: SessionField, create: Tooltip["c
     arrow: false,
     clip: true,
   };
+  ownedTooltips.add(tooltip);
+  return tooltip;
 }
 
-export function candidateTooltipExtension(field: SessionField) {
+export function candidateTooltipExtension(field: SessionField, hostApiVersion = "") {
   const create: Tooltip["create"] = (view) => {
     const document = view.dom.ownerDocument;
     const sequence = ++tooltipSequence;
@@ -199,7 +272,7 @@ export function candidateTooltipExtension(field: SessionField) {
       const option = element?.closest<HTMLElement>("[data-lipi-option]");
       if (!option || !listbox.contains(option)) return false;
       const index = Number(option.dataset.lipiOption);
-      const selected = chooseCandidateRow(view, field, index);
+      const selected = chooseCandidateRow(view, field, index, hostApiVersion);
       if (selected) view.focus();
       return selected;
     };
@@ -279,26 +352,31 @@ export function candidateTooltipExtension(field: SessionField) {
 
   const tooltipField = StateField.define<Tooltip | null>({
     create: (state) => makeTooltip(state, field, create),
-    update: (_tooltip, transaction) => makeTooltip(transaction.state, field, create),
+    update: (_tooltip, transaction) => makeTooltip(
+      transaction.state,
+      field,
+      create,
+      hasForeignTooltipOwner(transaction.startState),
+    ),
     provide: (fieldValue) => showTooltip.from(fieldValue),
   });
 
   return [
     tooltipField,
     tooltips({ tooltipSpace: (view) => view.dom.getBoundingClientRect() }),
-    EditorView.domEventHandlers({
-      keydown(event, view) {
-        if (event.key === "ArrowDown") return moveCandidateSelection(view, field, 1, event);
-        if (event.key === "ArrowUp") return moveCandidateSelection(view, field, -1, event);
-        return false;
-      },
-    }),
+    candidateKeymapExtension(field, hostApiVersion),
   ];
 }
 
-export function chooseCandidateRow(view: Pick<EditorView, "state" | "dispatch">, field: SessionField, index: number): boolean {
+export function chooseCandidateRow(
+  view: Pick<EditorView, "state" | "dispatch">,
+  field: SessionField,
+  index: number,
+  hostApiVersion = "",
+): boolean {
   const session = view.state.field(field, false);
   if (!isLiveSession(session) || !candidatePopupVisible(session, settingsFromState(view.state).candidatePopup) ||
+      hasForeignTooltipOwner(view.state) || !allowsTransliteration(vimModeForView(view as CMEditorView, hostApiVersion)) ||
       !Number.isInteger(index) || index < 0 || index > session.candidates.length) return false;
   const stamp = sessionStamp(session);
   if (!stamp) return false;
@@ -310,9 +388,14 @@ export function chooseCandidateRow(view: Pick<EditorView, "state" | "dispatch">,
   return Boolean(candidate && commitExplicitCandidate(view, field, candidate.id, stamp));
 }
 
-export function requestCandidatePopup(view: Pick<EditorView, "state" | "dispatch">, field: SessionField): boolean {
+export function requestCandidatePopup(
+  view: Pick<EditorView, "state" | "dispatch">,
+  field: SessionField,
+  hostApiVersion = "",
+): boolean {
   const session = view.state.field(field, false);
-  if (!isLiveSession(session)) return false;
+  if (!isLiveSession(session) || hasForeignTooltipOwner(view.state) ||
+      !allowsTransliteration(vimModeForView(view as CMEditorView, hostApiVersion))) return false;
   const stamp = sessionStamp(session);
   if (!stamp) return false;
   view.dispatch({ effects: openCandidatePopup.of(stamp) });

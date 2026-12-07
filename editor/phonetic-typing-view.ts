@@ -8,6 +8,7 @@ import { editorSettingsChanged, editorSettingsExtension } from "./editor-setting
 import { typedInputExtension } from "./input-handler.ts";
 import { canRevertLastConversion, revertLastConversion } from "./commit-builder.ts";
 import { candidateTooltipExtension } from "./candidate-tooltip.ts";
+import { vimModeGuardExtension, allowsTransliteration, vimModeForView } from "./vim-mode.ts";
 import {
   allowedMode,
   cancelSession,
@@ -36,12 +37,14 @@ export class EditorSessions {
   private vaultMode: EditorMode;
   private disposed = false;
   private readonly ownership: EditorOwnership;
+  private readonly hostApiVersion: string;
   readonly field: ReturnType<typeof createSessionField>;
   readonly extension;
 
-  constructor(settings: PluginSettings, ownership: EditorOwnership, engine: LocalEngine = createLocalEngine()) {
+  constructor(settings: PluginSettings, ownership: EditorOwnership, hostApiVersion = "", engine: LocalEngine = createLocalEngine()) {
     this.settings = settings;
     this.ownership = ownership;
+    this.hostApiVersion = hostApiVersion;
     this.vaultMode = defaultMode(settings);
     const initialMode = () => this.settings.stateScope === "vault" ? this.vaultMode : defaultMode(this.settings);
     this.field = createSessionField(initialMode, initialMode, ownership.fileOf, engine);
@@ -49,8 +52,9 @@ export class EditorSessions {
       editorSettingsExtension(() => this.settings),
       this.field,
       markdownContextField,
-      candidateTooltipExtension(this.field),
-      typedInputExtension(this.field, engine),
+      vimModeGuardExtension(this.field, this.hostApiVersion),
+      candidateTooltipExtension(this.field, this.hostApiVersion),
+      typedInputExtension(this.field, engine, this.hostApiVersion),
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
       ViewPlugin.define((view) => ({ destroy: this.register(view) })),
     ];
@@ -89,12 +93,15 @@ export class EditorSessions {
   }
 
   canOpenCandidatesActive(): boolean {
-    const session = this.activeSessionView()?.state.field(this.field, false);
+    const view = this.activeSessionView();
+    if (!view || !allowsTransliteration(vimModeForView(view as EditorView, this.hostApiVersion))) return false;
+    const session = view.state.field(this.field, false);
     return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
   }
 
   openCandidatesActive(): boolean {
     const view = this.activeSessionView();
+    if (!view || !allowsTransliteration(vimModeForView(view as EditorView, this.hostApiVersion))) return false;
     const session = view?.state.field(this.field, false);
     const stamp = session ? sessionStamp(session) : null;
     if (!view || !stamp) return false;
