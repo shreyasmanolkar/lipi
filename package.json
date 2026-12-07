@@ -13,8 +13,12 @@
     "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs",
     "probe:vim-simulate": "node probe/l04-simulate.mjs",
     "pack:compile": "node scripts/packs/compile.mjs",
+    "pack:check-l13": "node scripts/packs/check-l13-packs.mjs",
     "pack:freeze": "node scripts/packs/freeze.mjs",
+    "pack:freeze-validation": "node scripts/packs/freeze-validation.mjs",
+    "pack:predict-validation": "node --experimental-strip-types scripts/packs/predict-validation.mjs",
     "pack:calibrate": "node scripts/packs/calibrate.mjs",
+    "pack:evaluate-validation": "node scripts/packs/evaluate-validation.mjs",
     "pack:evaluate": "node scripts/packs/evaluate.mjs",
     "pack:evaluate-all": "node scripts/packs/evaluate-all.mjs"
   },

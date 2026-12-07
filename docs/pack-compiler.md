@@ -31,6 +31,17 @@ node scripts/packs/compile.mjs --input pack-source.json --out /tmp/lipi-pack
 
 The output directory contains only generated pack artifacts; do not place source archives or private review ledgers in the repository. Provenance references preserve source-row lineage in the emitted pack while the manifest carries licensing and attribution notices.
 
+Reviewed aliases may declare `variantType` as `consonant-distinction`, `vowel-length`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. The compiled manifest reports natural aliases and entries with multiple natural Roman variants, counts for consonant distinctions, vowel length, nasalization, conjuncts and nukta aliases, plus native forms containing Devanagari nasalization marks, virama conjuncts, nukta and Marathi `ळ`.
+
+Run the L13 pair readiness gate with the reviewed Hindi and Marathi pack-source JSONs. It compiles and checks both inputs, requiring at least 5,000 reviewed common entries, two proficient reviewers in each pack, the native-reviewed PRD starter example for each language, natural Roman variation, all named alias review classes, actual nasalization, conjunct and nukta forms, Marathi `ळ` coverage and separate pack and ranking-policy IDs.
+
+```sh
+node scripts/packs/check-l13-packs.mjs \
+  --hi hi/pack-source.json \
+  --mr mr/pack-source.json \
+  --out l13-readiness.json
+```
+
 ## Evaluation corpus schema v1
 
 Each language and split is a separate JSON document (`split`: `train`, `calibration`, or `holdout`) with its own sources, proficient reviewers and scored cases. A case includes:
@@ -56,9 +67,33 @@ node scripts/packs/freeze.mjs \
 
 The manifest binds the canonical corpus SHA-256, freeze date, exact slice counts and passed overlap audit. Evaluation verifies that hash before scoring, so post-freeze edits require a new review and freeze. Keep prompts and unreleased targets with the designated holdout custodian until candidate predictions are submitted.
 
+### Freeze and score a ranking-validation set
+
+L13 tuning uses a reviewed `calibration` corpus, separate from L26's final holdout. Freeze it before comparing ranking-policy versions; the command records its canonical SHA-256 and checks its aliases, native targets and equivalence groups against the current training pack. Any overlap blocks the freeze. A frozen validation corpus may be reused while ranking priors are tuned, provided the current pack still passes the overlap check. The report states the PRD common and variant targets and marks `finalHoldoutSignOff: false`.
+
+```sh
+node scripts/packs/freeze-validation.mjs \
+  --pack hi/pack-source.json \
+  --corpus hi/validation.json \
+  --out hi/validation.manifest.json \
+  --overlap-out hi/validation.overlap.json
+node --experimental-strip-types scripts/packs/predict-validation.mjs \
+  --pack hi/pack-source.json \
+  --corpus hi/validation.json \
+  --out hi/validation.predictions.json
+node scripts/packs/evaluate-validation.mjs \
+  --pack hi/pack-source.json \
+  --corpus hi/validation.json \
+  --manifest hi/validation.manifest.json \
+  --predictions hi/validation.predictions.json \
+  --out hi/validation.report.json
+```
+
+`predict-validation.mjs` generates candidates and automatic decisions directly from the local engine; it contains no network client. Pack metadata in the prediction file is checked against the selected pack during scoring. The report includes common top-1/top-5, variant top-5, correction, fallback and literal-preservation rates with explicit denominators. Retune only against this validation report; L26 independently evaluates the final frozen holdout. Ranking-policy changes do not alter the frozen corpus hash, but any newly introduced training alias or target is checked for overlap again during scoring.
+
 ## Prediction input and score denominators
 
-Predictions use `{ "schemaVersion": 1, "corpusId": "…", "rows": [...] }`. Each case ID appears once. `candidates` are NFC native strings with confidence scores in `[0,1]`, at most five, sorted by score descending and then candidate text in Unicode code-point order. Evaluation rows also contain `automatic: { "kind": "native" | "latin", "text": "…" }`. Latin output must preserve the original input exactly to count as fallback.
+Predictions use `{ "schemaVersion": 1, "corpusId": "…", "pack": { "id": "…", "version": "…", "sha256": "…", "rankingPolicy": { "id": "…", "version": "…" } }, "rows": [...] }`. Use `predictionPackMetadata(packSource)` from `scripts/packs/lib.mjs` to create the descriptor. Evaluators reject a score file whose pack or ranking-policy identity does not match the frozen evaluation. Each case ID appears once. `candidates` are NFC native strings with confidence scores in `[0,1]`, at most five, sorted by score descending and then candidate text in Unicode code-point order. Evaluation rows also contain `automatic: { "kind": "native" | "latin", "text": "…" }`. Latin output must preserve the original input exactly to count as fallback.
 
 The report is grouped by language and each corpus slice. It gives hit counts, denominators and rates:
 
