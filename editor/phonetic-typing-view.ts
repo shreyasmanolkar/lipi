@@ -2,6 +2,8 @@ import type { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "./cm-view.ts";
 import { markdownContextField } from "./context.ts";
 import type { PluginSettings } from "../settings.ts";
+import type { LocalEngine } from "../engine/types.ts";
+import { createLocalEngine } from "../engine/local-engine.ts";
 import { editorSettingsChanged, editorSettingsExtension } from "./editor-settings.ts";
 import { typedInputExtension } from "./input-handler.ts";
 import { allowedMode, cancelSession, createSessionField, defaultMode, setEditorMode, type EditorMode } from "./session-field.ts";
@@ -24,17 +26,17 @@ export class EditorSessions {
   readonly field: ReturnType<typeof createSessionField>;
   readonly extension;
 
-  constructor(settings: PluginSettings, ownership: EditorOwnership) {
+  constructor(settings: PluginSettings, ownership: EditorOwnership, engine: LocalEngine = createLocalEngine()) {
     this.settings = settings;
     this.ownership = ownership;
     this.vaultMode = defaultMode(settings);
     const initialMode = () => this.settings.stateScope === "vault" ? this.vaultMode : defaultMode(this.settings);
-    this.field = createSessionField(initialMode, initialMode, ownership.fileOf);
+    this.field = createSessionField(initialMode, initialMode, ownership.fileOf, engine);
     this.extension = [
       editorSettingsExtension(() => this.settings),
       this.field,
       markdownContextField,
-      typedInputExtension(this.field),
+      typedInputExtension(this.field, engine),
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
       ViewPlugin.define((view) => ({ destroy: this.register(view) })),
     ];

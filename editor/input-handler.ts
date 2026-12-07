@@ -1,12 +1,20 @@
-import type { EditorState, StateField } from "@codemirror/state";
+import type { EditorState } from "@codemirror/state";
 import type { EditorView as CMEditorView, ViewUpdate } from "@codemirror/view";
-import { Transaction } from "./cm-state.ts";
-import { EditorView, ViewPlugin } from "./cm-view.ts";
+import { Prec, Transaction } from "./cm-state.ts";
+import { EditorView, ViewPlugin, keymap } from "./cm-view.ts";
 import { classifyMarkdownContext } from "./context.ts";
+import { settingsFromState } from "./editor-settings.ts";
+import type { LocalEngine } from "../engine/types.ts";
+import { createLocalEngine } from "../engine/local-engine.ts";
+import { cancelLiveSession, commitExplicitCandidate, dispatchCommit, isBoundaryText, pluginOrigin, stageProvisionalPeriod } from "./commit-builder.ts";
 import {
   activeSessionToken,
+  automaticCandidate,
   hasWordNeighbor,
   pauseSession,
+  provisionalPeriodToken,
+  selectedCandidate,
+  sessionStamp,
   sessionAcceptsTypedInput,
   sessionCanResumeComposition,
   sessionInput,
@@ -31,7 +39,8 @@ function exactTypedInsertion(
   transaction: Transaction,
 ): boolean {
   if (transaction.startState !== view.state || transaction.annotation(Transaction.userEvent) !== "input.type" ||
-      transaction.startState.readOnly || transaction.effects.length > 0 || !/^[A-Za-z]$/.test(text)) return false;
+      transaction.startState.readOnly || transaction.effects.length > 0 || transaction.annotation(pluginOrigin) ||
+      !/^(?:[A-Za-z]|['-])$/.test(text)) return false;
   const before = transaction.startState.selection;
   const after = transaction.newSelection;
   if (before.ranges.length !== 1 || !before.main.empty || before.main.head !== from || from !== to ||
@@ -47,18 +56,19 @@ function exactTypedInsertion(
   return count === 1 && matches && after.main.head === from + 1;
 }
 
-function ownedTransaction(transaction: Transaction, resume: boolean) {
+function ownedTransaction(transaction: Transaction, resume: boolean, input: "letter" | "joiner") {
   const time = transaction.annotation(Transaction.time);
   const addToHistory = transaction.annotation(Transaction.addToHistory);
   const annotations = [
     Transaction.userEvent.of("input.type"),
+    pluginOrigin.of("owned-input"),
     ...(time === undefined ? [] : [Transaction.time.of(time)]),
     ...(addToHistory === undefined ? [] : [Transaction.addToHistory.of(addToHistory)]),
   ];
   return transaction.startState.update({
     changes: transaction.changes,
     selection: transaction.newSelection,
-    effects: [...(resume ? [pauseSession.of(null)] : []), sessionInput.of("letter")],
+    effects: [...(resume ? [pauseSession.of(null)] : []), sessionInput.of(input)],
     annotations,
     scrollIntoView: transaction.scrollIntoView,
   });
@@ -68,6 +78,7 @@ function ownedTransaction(transaction: Transaction, resume: boolean) {
 export class InputOwnership {
   private readonly view: InputView;
   private readonly field: SessionField;
+  private readonly engine: LocalEngine;
   private phase: GuardPhase = "idle";
   private sawPostEndCompositionTransaction = false;
   private pauseBeforeComposition: string | null = null;
@@ -82,12 +93,19 @@ export class InputOwnership {
     view: InputView,
     field: SessionField,
     listenForDomEvents = true,
+    engine: LocalEngine = createLocalEngine(),
   ) {
     this.view = view;
     this.field = field;
+    this.engine = engine;
     this.onCompositionStart = () => this.startComposition();
     this.onCompositionEnd = () => this.endComposition();
-    this.onKeyDown = (event) => this.recordFreshKey(event);
+    this.onKeyDown = (event) => {
+      this.recordFreshKey(event);
+      if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        this.handleEnter(event);
+      }
+    };
     if (listenForDomEvents) {
       view.dom.addEventListener("compositionstart", this.onCompositionStart, true);
       view.dom.addEventListener("compositionend", this.onCompositionEnd, true);
@@ -140,6 +158,14 @@ export class InputOwnership {
   handleInput(from: number, to: number, text: string, insert: () => Transaction): boolean {
     if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
 
+    if (!/^(?:[A-Za-z]|['-])$/.test(text)) return false;
+    const isLetter = /^[A-Za-z]$/.test(text);
+    const current = this.view.state.field(this.field, false);
+    const currentToken = current ? activeSessionToken(current) : null;
+    const joiner = !isLetter && current?.phase === "Collecting" && currentToken !== null &&
+      this.engine.canContinueToken(current.mode.language, currentToken.raw + text);
+    if (!isLetter && !joiner) return false;
+
     const transaction = insert();
     const resume = this.phase === "settling";
     const key = this.freshKey;
@@ -161,17 +187,22 @@ export class InputOwnership {
     const session = this.view.state.field(this.field, false);
     if (!session) return false;
     const token = activeSessionToken(session);
+    if (session.phase === "ProvisionalPeriod") return false;
     if (!sessionAcceptsTypedInput(session) && !(canResume && sessionCanResumeComposition(session))) {
       if (canResume) this.scheduleResume(false);
       return false;
     }
     if (token && (token.to !== from || token.raw.length !== token.to - token.from ||
         this.view.state.doc.sliceString(token.from, token.to) !== token.raw)) return false;
+    if (token && isLetter && session.phase === "Collecting" && (token.raw.includes("-") || token.raw.includes("'"))) {
+      if (!this.engine.canContinueToken(session.mode.language, token.raw + text)) return false;
+    }
     if (!token && hasWordNeighbor(this.view.state.doc, from)) return false;
 
     const context = classifyMarkdownContext(this.view.state, {
       from: token?.from ?? from,
       to: from,
+      boundary: text,
     });
     if (context.kind !== "prose") {
       if (canResume) this.scheduleResume(false);
@@ -182,8 +213,79 @@ export class InputOwnership {
       this.phase = "idle";
       this.freshKey = null;
     }
-    this.view.dispatch(ownedTransaction(transaction, resume));
+    this.view.dispatch(ownedTransaction(transaction, resume, joiner ? "joiner" : "letter"));
     return true;
+  }
+
+  /** Transform one normal input delimiter while retaining its exact host insertion. */
+  handleBoundaryInput(from: number, to: number, text: string, insert: () => Transaction): boolean {
+    if (this.destroyed || this.phase === "composing" || this.view.composing || !isBoundaryText(text)) return false;
+    const state = this.view.state;
+    const session = state.field(this.field, false);
+    if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
+    const token = session.phase === "Collecting" ? session.token : provisionalPeriodToken(session)!;
+    const stamp = sessionStamp(session);
+    const expectedCursor = session.phase === "ProvisionalPeriod" ? session.periodAt + 1 : token.to;
+    if (!stamp || from !== expectedCursor || to !== expectedCursor || state.readOnly ||
+        state.selection.ranges.length !== 1 || !state.selection.main.empty || state.selection.main.head !== expectedCursor ||
+        state.doc.sliceString(token.from, token.to) !== token.raw) return false;
+
+    const context = classifyMarkdownContext(state, {
+      from: token.from,
+      to: token.to,
+      ...(session.phase === "Collecting" ? { boundary: text } : {}),
+    });
+    if (context.kind === "protected" || context.kind === "pause") return false;
+
+    const base = insert();
+    if (text === "." && session.phase === "Collecting") {
+      if (session.candidateChoiceExplicit && session.candidateId) {
+        if (dispatchCommit(this.view, this.field, {
+          intent: "explicit", candidateId: session.candidateId, expectedStamp: stamp, base, boundary: text,
+        })) return true;
+      }
+      return stageProvisionalPeriod(this.view, this.field, base, stamp);
+    }
+
+    if (dispatchCommit(this.view, this.field, { intent: "automatic", expectedStamp: stamp, base, boundary: text })) return true;
+    return false;
+  }
+
+  /** Commit before the host's Enter binding runs, then leave that event untouched. */
+  handleEnter(event?: KeyboardEvent): boolean {
+    if (this.destroyed || this.phase === "composing" || this.view.composing || event?.isComposing || event?.keyCode === 229) return false;
+    const session = this.view.state.field(this.field, false);
+    if (!session || (session.phase !== "Collecting" && session.phase !== "Literal" && session.phase !== "ProvisionalPeriod")) return false;
+    if (session.phase === "Literal") {
+      cancelLiveSession(this.view, this.field);
+      return false;
+    }
+    const stamp = sessionStamp(session);
+    const committed = stamp !== null && dispatchCommit(this.view, this.field, {
+      intent: "automatic", expectedStamp: stamp, userEvent: "input.complete",
+    });
+    if (!committed) cancelLiveSession(this.view, this.field);
+    return committed;
+  }
+
+  /** Lowest-priority Tab ownership: a selected visible row commits; hidden mode delegates Tab. */
+  handleTab(): boolean {
+    if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
+    const session = this.view.state.field(this.field, false);
+    if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
+    if (settingsFromState(this.view.state).candidatePopup) {
+      if (!session.candidateChoiceExplicit || !selectedCandidate(session)) return false;
+      const stamp = sessionStamp(session);
+      return stamp !== null && commitExplicitCandidate(this.view, this.field, session.candidateId!, stamp);
+    }
+    if (automaticCandidate(session)) {
+      // The conversion is isolated, but false delegates Tab to indentation/navigation.
+      const stamp = sessionStamp(session);
+      if (stamp) dispatchCommit(this.view, this.field, {
+        intent: "automatic", expectedStamp: stamp, honorExplicitSelection: false, userEvent: "input.complete",
+      });
+    }
+    return false;
   }
 
   destroy(): void {
@@ -210,12 +312,18 @@ export class InputOwnership {
   }
 }
 
-export function typedInputExtension(field: SessionField) {
-  const ownerPlugin = ViewPlugin.define((view) => new InputOwnership(view, field));
+export function typedInputExtension(field: SessionField, engine: LocalEngine = createLocalEngine()) {
+  const ownerPlugin = ViewPlugin.define((view) => new InputOwnership(view, field, true, engine));
   return [
     ownerPlugin,
-    EditorView.inputHandler.of((view, from, to, text, insert) =>
-      view.plugin(ownerPlugin)?.handleInput(from, to, text, insert) ?? false),
+    EditorView.inputHandler.of((view, from, to, text, insert) => {
+      const owner = view.plugin(ownerPlugin);
+      return owner?.handleInput(from, to, text, insert) || owner?.handleBoundaryInput(from, to, text, insert) || false;
+    }),
+    Prec.lowest(keymap.of([{
+      key: "Tab",
+      run: (view) => view.plugin(ownerPlugin)?.handleTab() ?? false,
+    }])),
   ];
 }
 
