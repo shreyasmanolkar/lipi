@@ -42,7 +42,14 @@ function buildPack() {
       candidatePrecedence: ['exact-alias', 'fuzzy-alias', 'rules'],
       tieBreak: ['score-desc', 'candidate-nfc-lexical'],
       aliasNormalization: 'ascii-lowercase',
-      autoCommit: { confidenceMetric: 'top1-score', targetPrecision: 0.95, threshold: null, calibrationSetId: null },
+      priors: {
+        source: { override: 0.99, 'exact-alias': 0.94, 'fuzzy-alias': 0.72, rules: 0.55 },
+        commonnessBonus: 0.02,
+        naturalnessBonus: 0.01,
+        editDistancePenalty: 0.08,
+        review: structuredClone(approved),
+      },
+      autoCommit: { confidenceMetric: 'top1-score', targetPrecision: 0.95, threshold: null, calibrationSetId: null, approval: null },
     },
     entries: [{
       id: 'synthetic-train-entry',
@@ -160,6 +167,14 @@ test('pack compiler is deterministic and carries review and provenance into the 
   assert.equal(first.manifest.counts.aliases, 1);
   assert.match(first.assetText, /synthetic-fixture/);
   assert.match(first.noticeText, /CC0-1.0/);
+
+  const ordered = buildPack();
+  ordered.reviewers.push({ id: 'synthetic-reviewer-2', proficiency: 'proficient', languages: ['hi'] });
+  ordered.rankingPolicy.priors.review.reviewers.push({ reviewerId: 'synthetic-reviewer-2', decision: 'approve', reviewedAt: '2026-12-07T00:00:00Z' });
+  const shuffled = structuredClone(ordered);
+  shuffled.reviewers.reverse();
+  shuffled.rankingPolicy.priors.review.reviewers.reverse();
+  assert.equal(compilePack(ordered).assetText, compilePack(shuffled).assetText);
 });
 
 test('pack compiler rejects unresolved reviewer disagreement and dangling provenance', () => {
@@ -171,6 +186,17 @@ test('pack compiler rejects unresolved reviewer disagreement and dangling proven
   const dangling = buildPack();
   dangling.entries[0].aliases[0].provenance[0].sourceId = 'missing-source';
   assert.throws(() => compilePack(dangling), /unknown source/);
+});
+
+test('ranking priors and calibrated thresholds require reviewed policy evidence', () => {
+  const unreviewedPriors = buildPack();
+  delete unreviewedPriors.rankingPolicy.priors.review;
+  assert.throws(() => compilePack(unreviewedPriors), /rankingPolicy\.priors\.review/);
+
+  const unapprovedThreshold = buildPack();
+  unapprovedThreshold.rankingPolicy.autoCommit.threshold = 0.9;
+  unapprovedThreshold.rankingPolicy.autoCommit.calibrationSetId = 'synthetic-cal-v1';
+  assert.throws(() => compilePack(unapprovedThreshold), /autoCommit\.approval/);
 });
 
 test('ambiguous aliases require every reviewed native target in one ambiguity group', () => {

@@ -101,6 +101,25 @@ function normalizedNative(value, label, language) {
   return value;
 }
 
+function nativeFragment(value, label, language) {
+  string(value, label);
+  if (value !== value.normalize('NFC')) fail(`${label} must be NFC normalized`);
+  if ([...value].length > 64) fail(`${label} exceeds 64 code points`);
+  const script = SCRIPT_PATTERNS[language];
+  if (!script) fail(`${label} cannot be checked against an unsupported language script`);
+  let hasNativeCharacter = false;
+  for (const character of value) {
+    if (script.test(character) || /\p{M}/u.test(character)) {
+      hasNativeCharacter = true;
+      continue;
+    }
+    if (/^[\u200c\u200d]$/u.test(character)) continue;
+    fail(`${label} contains a character outside the ${language} script`);
+  }
+  if (!hasNativeCharacter) fail(`${label} must contain a native-script character or mark`);
+  return value;
+}
+
 function validateProvenanceRefs(refs, sourceIds, label) {
   array(refs, label, { min: 1 });
   for (const [index, refValue] of refs.entries()) {
@@ -191,27 +210,55 @@ function validatePack(input) {
   const reviewerById = validateReviewers(pack.reviewers, pack.language);
 
   const policy = record(pack.rankingPolicy, 'pack.rankingPolicy');
-  exactKeys(policy, ['id', 'version', 'scoreScale', 'candidatePrecedence', 'tieBreak', 'aliasNormalization', 'autoCommit'], 'pack.rankingPolicy');
+  exactKeys(policy, ['id', 'version', 'scoreScale', 'candidatePrecedence', 'tieBreak', 'aliasNormalization', 'priors', 'autoCommit'], 'pack.rankingPolicy');
   string(policy.id, 'pack.rankingPolicy.id');
   string(policy.version, 'pack.rankingPolicy.version');
   if (policy.scoreScale !== '0..1') fail('pack.rankingPolicy.scoreScale must be 0..1');
   const precedence = array(policy.candidatePrecedence, 'pack.rankingPolicy.candidatePrecedence', { min: 1 });
   for (const value of precedence) if (!['override', 'exact-alias', 'fuzzy-alias', 'rules'].includes(value)) fail(`unsupported candidate precedence ${value}`);
   uniqueBy(precedence, (value) => value, 'pack.rankingPolicy.candidatePrecedence');
+  const canonicalPrecedence = ['override', 'exact-alias', 'fuzzy-alias', 'rules'].filter((value) => precedence.includes(value));
+  if (!precedence.includes('exact-alias') || precedence.some((value, index) => value !== canonicalPrecedence[index])) {
+    fail('candidatePrecedence must include exact-alias and follow override/exact/fuzzy/rules order');
+  }
   const tieBreak = array(policy.tieBreak, 'pack.rankingPolicy.tieBreak', { min: 1 });
   for (const value of tieBreak) if (!['score-desc', 'candidate-nfc-lexical', 'entry-id-lexical'].includes(value)) fail(`unsupported tie break ${value}`);
   if (tieBreak.length !== 2 || tieBreak[0] !== 'score-desc' || tieBreak[1] !== 'candidate-nfc-lexical') {
     fail('ranking tieBreak must be score-desc followed by candidate-nfc-lexical');
   }
   if (policy.aliasNormalization !== 'ascii-lowercase') fail('pack.rankingPolicy.aliasNormalization must be ascii-lowercase');
+  const priors = record(policy.priors, 'pack.rankingPolicy.priors');
+  exactKeys(priors, ['source', 'commonnessBonus', 'naturalnessBonus', 'editDistancePenalty', 'review'], 'pack.rankingPolicy.priors');
+  validateReview(priors.review, reviewerById, 'pack.rankingPolicy.priors.review');
+  const sourcePriors = record(priors.source, 'pack.rankingPolicy.priors.source');
+  exactKeys(sourcePriors, ['override', 'exact-alias', 'fuzzy-alias', 'rules'], 'pack.rankingPolicy.priors.source');
+  for (const source of ['override', 'exact-alias', 'fuzzy-alias', 'rules']) {
+    number(sourcePriors[source], `pack.rankingPolicy.priors.source.${source}`);
+  }
+  for (const key of ['commonnessBonus', 'naturalnessBonus', 'editDistancePenalty']) {
+    number(priors[key], `pack.rankingPolicy.priors.${key}`);
+  }
+  const maxAliasBonus = priors.commonnessBonus + priors.naturalnessBonus;
+  const sourceFloor = (name) => Math.max(0, sourcePriors[name] - (name === 'fuzzy-alias' ? 2 * priors.editDistancePenalty : 0));
+  const sourceCeiling = (name) => Math.min(1, sourcePriors[name] + (name === 'exact-alias' || name === 'fuzzy-alias' ? maxAliasBonus : 0));
+  for (let index = 1; index < precedence.length; index += 1) {
+    if (sourceFloor(precedence[index - 1]) <= sourceCeiling(precedence[index])) {
+      fail('pack ranking source priors must preserve candidatePrecedence across score bounds');
+    }
+  }
   const autoCommit = record(policy.autoCommit, 'pack.rankingPolicy.autoCommit');
-  exactKeys(autoCommit, ['confidenceMetric', 'targetPrecision', 'threshold', 'calibrationSetId'], 'pack.rankingPolicy.autoCommit');
+  exactKeys(autoCommit, ['confidenceMetric', 'targetPrecision', 'threshold', 'calibrationSetId', 'approval'], 'pack.rankingPolicy.autoCommit');
   if (autoCommit.confidenceMetric !== 'top1-score') fail('autoCommit.confidenceMetric must be top1-score');
   number(autoCommit.targetPrecision, 'autoCommit.targetPrecision', 0, 1);
-  if (autoCommit.threshold !== null) number(autoCommit.threshold, 'autoCommit.threshold');
+  if (autoCommit.threshold !== null) number(autoCommit.threshold, 'autoCommit.threshold', 0, 1);
   if (autoCommit.calibrationSetId !== null) string(autoCommit.calibrationSetId, 'autoCommit.calibrationSetId');
   if ((autoCommit.threshold === null) !== (autoCommit.calibrationSetId === null)) {
     fail('autoCommit.threshold and calibrationSetId must both be null or both be set');
+  }
+  if (autoCommit.threshold === null) {
+    if (autoCommit.approval !== null) fail('uncalibrated autoCommit policy cannot have an approval');
+  } else {
+    validateReview(autoCommit.approval, reviewerById, 'pack.rankingPolicy.autoCommit.approval');
   }
 
   const entries = array(pack.entries, 'pack.entries', { min: 1 });
@@ -273,8 +320,16 @@ function validatePack(input) {
     if (!['roman-map', 'orthographic-map'].includes(rule.kind)) fail(`pack.rules[${index}].kind is unsupported`);
     string(rule.from, `pack.rules[${index}].from`);
     string(rule.to, `pack.rules[${index}].to`);
+    if ([...rule.from].length > 64 || [...rule.to].length > 64) fail(`pack.rules[${index}] exceeds the 64-code-point rule bound`);
     if (rule.from === rule.to) fail(`pack.rules[${index}] is a no-op`);
     integer(rule.priority, `pack.rules[${index}].priority`);
+    if (rule.kind === 'roman-map') {
+      if (!/^[A-Za-z]+$/.test(rule.from)) fail(`pack.rules[${index}].from must be ASCII letters for roman-map`);
+      nativeFragment(rule.to, `pack.rules[${index}].to`, pack.language);
+    } else {
+      nativeFragment(rule.from, `pack.rules[${index}].from`, pack.language);
+      nativeFragment(rule.to, `pack.rules[${index}].to`, pack.language);
+    }
     validateProvenanceRefs(rule.provenance, sourceIds, `pack.rules[${index}].provenance`);
     validateReview(rule.review, reviewerById, `pack.rules[${index}].review`);
   }
@@ -314,6 +369,8 @@ function canonicalPack(pack) {
   sorted.sources.sort((a, b) => compareText(a.id, b.id));
   sorted.reviewers.sort((a, b) => compareText(a.id, b.id));
   for (const reviewer of sorted.reviewers) reviewer.languages.sort(compareText);
+  sorted.rankingPolicy.priors.review = sortReview(sorted.rankingPolicy.priors.review);
+  if (sorted.rankingPolicy.autoCommit.approval) sorted.rankingPolicy.autoCommit.approval = sortReview(sorted.rankingPolicy.autoCommit.approval);
   sorted.entries.sort((a, b) => compareText(a.native, b.native) || compareText(a.id, b.id));
   for (const entry of sorted.entries) {
     entry.provenance = sortRefs(entry.provenance);
