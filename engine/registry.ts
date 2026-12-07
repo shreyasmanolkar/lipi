@@ -124,7 +124,7 @@ function validatePriors(value: unknown, precedence: readonly CandidatePrecedence
   });
 }
 
-function parsePack(input: unknown): RuntimePack {
+function* parsePackWork(input: unknown): Generator<void, RuntimePack> {
   if (!isRecord(input) || input.schemaVersion !== 1 || !isString(input.id) || !isLanguage(input.language) || !isString(input.packVersion)) {
     throw new Error('pack identity or schema is malformed');
   }
@@ -164,7 +164,8 @@ function parsePack(input: unknown): RuntimePack {
 
   const entryIds = new Set<string>();
   const nativeForms = new Set<string>();
-  const entries: RuntimeEntry[] = input.entries.map((entryValue, entryIndex) => {
+  const entries: RuntimeEntry[] = [];
+  for (const [entryIndex, entryValue] of input.entries.entries()) {
     if (!isRecord(entryValue) || !isString(entryValue.id) || !isString(entryValue.native) || !validNativeText(entryValue.native, language) || entryValue.native.normalize('NFC') !== entryValue.native) {
       throw new Error(`pack ${input.id} entry ${entryIndex} has malformed native output`);
     }
@@ -174,21 +175,25 @@ function parsePack(input: unknown): RuntimePack {
     if (entryValue.commonness !== 'common' && entryValue.commonness !== 'other') throw new Error(`pack ${input.id} entry ${entryIndex} commonness is malformed`);
     if (!Array.isArray(entryValue.aliases) || entryValue.aliases.length === 0) throw new Error(`pack ${input.id} entry ${entryIndex} aliases are malformed`);
     const aliasKeys = new Set<string>();
-    const aliases: RuntimeAlias[] = entryValue.aliases.map((aliasValue, aliasIndex) => {
+    const aliases: RuntimeAlias[] = [];
+    for (const [aliasIndex, aliasValue] of entryValue.aliases.entries()) {
       if (!isRecord(aliasValue) || !isString(aliasValue.text) || [...aliasValue.text].length > 64 || !ALIAS_PATTERN.test(aliasValue.text) || aliasValue.normalizedKey !== aliasValue.text.toLowerCase() || (aliasValue.naturalness !== 'natural' && aliasValue.naturalness !== 'acceptable')) {
         throw new Error(`pack ${input.id} entry ${entryIndex} alias ${aliasIndex} is malformed`);
       }
       if (aliasKeys.has(aliasValue.normalizedKey)) throw new Error(`pack ${input.id} has duplicate aliases in one entry`);
       aliasKeys.add(aliasValue.normalizedKey);
-      return Object.freeze({ text: aliasValue.text, normalizedKey: aliasValue.normalizedKey, naturalness: aliasValue.naturalness });
-    });
+      aliases.push(Object.freeze({ text: aliasValue.text, normalizedKey: aliasValue.normalizedKey, naturalness: aliasValue.naturalness }));
+      yield;
+    }
     aliases.sort((left, right) => compareText(left.normalizedKey, right.normalizedKey) || compareText(left.text, right.text));
-    return Object.freeze({ id: entryValue.id, native: entryValue.native, commonness: entryValue.commonness, aliases: Object.freeze(aliases) });
-  });
+    entries.push(Object.freeze({ id: entryValue.id, native: entryValue.native, commonness: entryValue.commonness, aliases: Object.freeze(aliases) }));
+    yield;
+  }
   entries.sort((left, right) => compareText(left.native, right.native) || compareText(left.id, right.id));
 
   const ruleIds = new Set<string>();
-  const rules: RuntimeRule[] = input.rules.map((ruleValue, ruleIndex) => {
+  const rules: RuntimeRule[] = [];
+  for (const [ruleIndex, ruleValue] of input.rules.entries()) {
     if (!isRecord(ruleValue) || !isString(ruleValue.id) || (ruleValue.kind !== 'roman-map' && ruleValue.kind !== 'orthographic-map') || !isString(ruleValue.from) || !isString(ruleValue.to) || !Number.isSafeInteger(ruleValue.priority)) {
       throw new Error(`pack ${input.id} rule ${ruleIndex} is malformed`);
     }
@@ -198,21 +203,24 @@ function parsePack(input: unknown): RuntimePack {
     if (ruleValue.kind === 'roman-map') {
       const nativeOutput = normalizeNativeFragment(ruleValue.to, language);
       if (!/^[A-Za-z]+$/.test(ruleValue.from) || nativeOutput === null) throw new Error(`pack ${input.id} roman rule ${ruleIndex} has malformed output`);
-      return Object.freeze({ id: ruleValue.id, kind: ruleValue.kind, from: ruleValue.from, to: nativeOutput, priority: ruleValue.priority as number });
+      rules.push(Object.freeze({ id: ruleValue.id, kind: ruleValue.kind, from: ruleValue.from, to: nativeOutput, priority: ruleValue.priority as number }));
+      yield;
+      continue;
     }
     const nativeFrom = normalizeNativeFragment(ruleValue.from, language);
     const nativeTo = normalizeNativeFragment(ruleValue.to, language);
     if (nativeFrom === null || nativeTo === null) {
       throw new Error(`pack ${input.id} orthographic rule ${ruleIndex} has malformed output`);
     }
-    return Object.freeze({
+    rules.push(Object.freeze({
       id: ruleValue.id,
       kind: ruleValue.kind,
       from: nativeFrom,
       to: nativeTo,
       priority: ruleValue.priority as number,
-    });
-  });
+    }));
+    yield;
+  }
   rules.sort((left, right) => left.priority - right.priority || compareText(left.id, right.id));
 
   const normalizedPolicy = Object.freeze({
@@ -239,6 +247,41 @@ function parsePack(input: unknown): RuntimePack {
     entries: Object.freeze(entries),
     rules: Object.freeze(rules),
   });
+}
+
+export class PackRegistryBuilder {
+  private readonly work: Generator<void, RuntimePack>;
+  private result?: RuntimePack;
+
+  constructor(input: unknown) {
+    this.work = parsePackWork(input);
+  }
+
+  get done(): boolean { return this.result !== undefined; }
+
+  step(maximumItems = 128): boolean {
+    if (!Number.isInteger(maximumItems) || maximumItems < 1) throw new RangeError('maximumItems must be a positive integer');
+    if (this.result) return true;
+    for (let index = 0; index < maximumItems; index += 1) {
+      const next = this.work.next();
+      if (next.done) {
+        this.result = next.value;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  build(): RuntimePack {
+    if (!this.result) throw new Error('pack validation is not ready');
+    return this.result;
+  }
+}
+
+function parsePack(input: unknown): RuntimePack {
+  const builder = new PackRegistryBuilder(input);
+  while (!builder.step(4096)) { /* synchronous registry API for tooling and focused tests */ }
+  return builder.build();
 }
 
 function compareText(left: string, right: string): number {

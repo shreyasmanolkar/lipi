@@ -8,6 +8,7 @@ import type {
   LocalEngine,
   LiteralFallback,
   RuntimeEntry,
+  RuntimeAlias,
   RuntimePack,
   RuntimeRule,
   TokenRequest,
@@ -47,6 +48,119 @@ interface ExpansionBudget {
   used: number;
   exhausted: boolean;
   consume(): boolean;
+}
+
+export interface PackIndexes {
+  readonly exact: Map<string, AliasRef[]>;
+  readonly aliasPrefixes: Set<string>;
+  readonly fuzzy: FuzzyNode;
+  readonly romanRules: RuleNode;
+  readonly orthographicRules: readonly RuntimeRule[];
+}
+
+/** Incrementally build one pack's lookup structures without monopolizing the editor thread. */
+export class PackIndexBuilder {
+  private readonly pack: RuntimePack;
+  private readonly exact = new Map<string, AliasRef[]>();
+  private readonly aliasPrefixes = new Set<string>();
+  private readonly fuzzy = makeFuzzyNode();
+  private readonly romanRules = makeRuleNode();
+  private readonly orthographicRules: RuntimeRule[] = [];
+  private entryIndex = 0;
+  private aliasIndex = 0;
+  private ruleIndex = 0;
+  private result?: PackIndexes;
+
+  constructor(pack: RuntimePack) { this.pack = pack; }
+
+  get done(): boolean { return this.result !== undefined; }
+
+  /**
+   * Process at most `maximumItems` aliases/rules. A single item is bounded by the
+   * pack schema's 64 code point alias/rule limits.
+   */
+  step(maximumItems = 128): boolean {
+    if (!Number.isInteger(maximumItems) || maximumItems < 1) throw new RangeError('maximumItems must be a positive integer');
+    if (this.result) return true;
+    let processed = 0;
+    while (processed < maximumItems && this.entryIndex < this.pack.entries.length) {
+      const entry = this.pack.entries[this.entryIndex];
+      const alias = entry.aliases[this.aliasIndex];
+      if (!alias) {
+        this.entryIndex += 1;
+        this.aliasIndex = 0;
+        continue;
+      }
+      this.addAlias(entry, alias);
+      this.aliasIndex += 1;
+      processed += 1;
+    }
+    if (this.entryIndex >= this.pack.entries.length) {
+      while (processed < maximumItems && this.ruleIndex < this.pack.rules.length) {
+        this.addRule(this.pack.rules[this.ruleIndex]);
+        this.ruleIndex += 1;
+        processed += 1;
+      }
+      if (this.ruleIndex >= this.pack.rules.length) this.finish();
+    }
+    return this.done;
+  }
+
+  build(): PackIndexes {
+    if (!this.result) throw new Error('pack indexes are not ready');
+    return this.result;
+  }
+
+  private addAlias(entry: RuntimeEntry, alias: RuntimeAlias): void {
+    const ref: AliasRef = { key: alias.normalizedKey, entry, alias };
+    const exactItems = this.exact.get(alias.normalizedKey) ?? [];
+    exactItems.push(ref);
+    this.exact.set(alias.normalizedKey, exactItems);
+    for (let end = 1; end <= alias.normalizedKey.length; end += 1) {
+      this.aliasPrefixes.add(alias.normalizedKey.slice(0, end));
+    }
+    let node = this.fuzzy;
+    for (const letter of alias.normalizedKey) {
+      let child = node.children.get(letter);
+      if (!child) {
+        child = makeFuzzyNode();
+        node.children.set(letter, child);
+      }
+      node = child;
+    }
+    node.aliases.push(ref);
+  }
+
+  private addRule(rule: RuntimeRule): void {
+    if (rule.kind === 'orthographic-map') {
+      this.orthographicRules.push(rule);
+      return;
+    }
+    let node = this.romanRules;
+    const key = normalizeAscii(rule.from);
+    if (!key) return;
+    for (const letter of key) {
+      let child = node.children.get(letter);
+      if (!child) {
+        child = makeRuleNode();
+        node.children.set(letter, child);
+      }
+      node = child;
+    }
+    node.rules.push(rule);
+  }
+
+  private finish(): void {
+    for (const refs of this.exact.values()) refs.sort(compareAliasRef);
+    this.orthographicRules.sort((left, right) => left.priority - right.priority || compareText(left.id, right.id));
+    this.result = {
+      exact: this.exact,
+      aliasPrefixes: this.aliasPrefixes,
+      fuzzy: this.fuzzy,
+      romanRules: this.romanRules,
+      orthographicRules: this.orthographicRules,
+    };
+  }
 }
 
 function makeBudget(): ExpansionBudget {
@@ -100,60 +214,10 @@ export function normalizeLookupKey(raw: string, pack: RuntimePack): string | nul
   return normalizeAlias(raw);
 }
 
-function makeIndexes(pack: RuntimePack): {
-  exact: Map<string, AliasRef[]>;
-  aliasPrefixes: Set<string>;
-  fuzzy: FuzzyNode;
-  romanRules: RuleNode;
-  orthographicRules: readonly RuntimeRule[];
-} {
-  const exact = new Map<string, AliasRef[]>();
-  const aliasPrefixes = new Set<string>();
-  const fuzzy = makeFuzzyNode();
-  for (const entry of pack.entries) {
-    for (const alias of entry.aliases) {
-      const ref: AliasRef = { key: alias.normalizedKey, entry, alias };
-      const exactItems = exact.get(alias.normalizedKey) ?? [];
-      exactItems.push(ref);
-      exact.set(alias.normalizedKey, exactItems);
-      for (let end = 1; end <= alias.normalizedKey.length; end += 1) {
-        aliasPrefixes.add(alias.normalizedKey.slice(0, end));
-      }
-      let node = fuzzy;
-      for (const letter of alias.normalizedKey) {
-        let child = node.children.get(letter);
-        if (!child) {
-          child = makeFuzzyNode();
-          node.children.set(letter, child);
-        }
-        node = child;
-      }
-      node.aliases.push(ref);
-    }
-  }
-  for (const refs of exact.values()) refs.sort(compareAliasRef);
-  const romanRules = makeRuleNode();
-  const orthographicRules: RuntimeRule[] = [];
-  for (const rule of pack.rules) {
-    if (rule.kind === 'orthographic-map') {
-      orthographicRules.push(rule);
-      continue;
-    }
-    let node = romanRules;
-    const key = normalizeAscii(rule.from);
-    if (!key) continue;
-    for (const letter of key) {
-      let child = node.children.get(letter);
-      if (!child) {
-        child = makeRuleNode();
-        node.children.set(letter, child);
-      }
-      node = child;
-    }
-    node.rules.push(rule);
-  }
-  orthographicRules.sort((left, right) => left.priority - right.priority || compareText(left.id, right.id));
-  return { exact, aliasPrefixes, fuzzy, romanRules, orthographicRules };
+function makeIndexes(pack: RuntimePack): PackIndexes {
+  const builder = new PackIndexBuilder(pack);
+  while (!builder.step(4096)) { /* synchronous constructor for tests and tooling */ }
+  return builder.build();
 }
 
 function compareAliasRef(left: AliasRef, right: AliasRef): number {
@@ -310,7 +374,7 @@ export function literalFallback(raw: string): LiteralFallback {
   return Object.freeze({ kind: 'latin', text: raw });
 }
 
-function collectCandidates(pack: RuntimePack, request: TokenRequest, index: ReturnType<typeof makeIndexes>): CandidateGeneration {
+function collectCandidates(pack: RuntimePack, request: TokenRequest, index: PackIndexes, allowFuzzy = true): CandidateGeneration {
   const fallback = literalFallback(typeof request?.raw === 'string' ? request.raw : '');
   if (!validRequest(request) || request.language !== pack.language) {
     return Object.freeze({ candidates: Object.freeze([]), literalFallback: fallback, expansions: 0, ruleCandidates: 0, budgetExhausted: false });
@@ -333,8 +397,9 @@ function collectCandidates(pack: RuntimePack, request: TokenRequest, index: Retu
 
   if (supports('exact-alias')) {
     const exactRefs = index.exact.get(key) ?? [];
+    const exactBudget = allowFuzzy ? LOCAL_ENGINE_LIMITS.expansions : LOCAL_ENGINE_LIMITS.expansions / 2;
     for (let exactIndex = 0; exactIndex < exactRefs.length; exactIndex += 1) {
-      if (budget.used >= LOCAL_ENGINE_LIMITS.expansions) {
+      if (budget.used >= exactBudget) {
         budget.exhausted = true;
         break;
       }
@@ -343,7 +408,7 @@ function collectCandidates(pack: RuntimePack, request: TokenRequest, index: Retu
     }
   }
 
-  if (supports('fuzzy-alias')) {
+  if (allowFuzzy && supports('fuzzy-alias')) {
     const distance = [...key].length <= 16 ? LOCAL_ENGINE_LIMITS.fuzzyDistanceThrough16 : LOCAL_ENGINE_LIMITS.fuzzyDistanceAbove16;
     searchFuzzy(index.fuzzy, key, distance, budget, (ref, editDistance) => {
       if (ref.key === key) return;
@@ -369,6 +434,67 @@ function collectCandidates(pack: RuntimePack, request: TokenRequest, index: Retu
   });
 }
 
+function createEngineApi(
+  getPack: (language: LanguageId) => RuntimePack | undefined,
+  indexes: Map<LanguageId, PackIndexes>,
+): LocalEngine {
+  const overrunCount = new Map<LanguageId, number>();
+  const fuzzyDisabled = new Set<LanguageId>();
+  const suggestDetailed = (request: TokenRequest): CandidateGeneration => {
+    if (!request || typeof request.language !== 'string') {
+      return Object.freeze({ candidates: Object.freeze([]), literalFallback: literalFallback(''), expansions: 0, ruleCandidates: 0, budgetExhausted: false });
+    }
+    const pack = getPack(request.language);
+    const index = indexes.get(request.language);
+    if (!pack || !index) return Object.freeze({
+      candidates: Object.freeze([]),
+      literalFallback: literalFallback(typeof request.raw === 'string' ? request.raw : ''),
+      expansions: 0,
+      ruleCandidates: 0,
+      budgetExhausted: false,
+    });
+    const result = collectCandidates(pack, request, index, !fuzzyDisabled.has(request.language));
+    const count = (overrunCount.get(request.language) ?? 0) + (result.budgetExhausted ? 1 : 0);
+    overrunCount.set(request.language, count);
+    if (count >= 3 && pack.rankingPolicy.candidatePrecedence.includes('fuzzy-alias')) {
+      fuzzyDisabled.add(request.language);
+    }
+    return result;
+  };
+  const suggest = (request: TokenRequest): readonly Candidate[] => suggestDetailed(request).candidates;
+  return Object.freeze({
+    suggest,
+    suggestDetailed,
+    assessConfidence(language: LanguageId, candidates: readonly Candidate[]): ConfidenceAssessment {
+      const pack = getPack(language);
+      if (!pack || !Array.isArray(candidates)) {
+        return Object.freeze({ topCandidateId: null, score: null, threshold: null, calibrated: false, canAutoCommit: false });
+      }
+      return assessPackConfidence(pack, candidates);
+    },
+    canAutoCommit(request: TokenRequest, candidate: Candidate): boolean {
+      if (!request || typeof request.language !== 'string' || !getPack(request.language) || !isValidCandidate(candidate, request.language)) return false;
+      const candidates = suggest(request);
+      const pack = getPack(request.language)!;
+      const assessment = assessPackConfidence(pack, candidates);
+      const top = candidates[0];
+      return Boolean(assessment.canAutoCommit && top && top.id === candidate.id && top.text === candidate.text && top.source === candidate.source && top.score === candidate.score);
+    },
+    canContinueToken(language: LanguageId, raw: string): boolean {
+      const index = indexes.get(language);
+      if (!getPack(language) || !index) return false;
+      const key = normalizeAliasPrefix(raw);
+      if (!key) return false;
+      return !/['-]/.test(key) || index.aliasPrefixes.has(key);
+    },
+    literalFallback,
+  });
+}
+
+export function createPreparedLocalEngine(pack: RuntimePack, indexes: PackIndexes): LocalEngine {
+  return createEngineApi((language) => language === pack.language ? pack : undefined, new Map([[pack.language, indexes]]));
+}
+
 export function createLocalEngine(packs: PackRegistry | readonly unknown[] = []): LocalEngine {
   const registry = packs instanceof PackRegistry ? packs : createPackRegistry(packs);
   const indexes = new Map<LanguageId, ReturnType<typeof makeIndexes>>();
@@ -376,53 +502,7 @@ export function createLocalEngine(packs: PackRegistry | readonly unknown[] = [])
     const pack = registry.get(language);
     if (pack) indexes.set(language, makeIndexes(pack));
   }
-
-  const suggestDetailed = (request: TokenRequest): CandidateGeneration => {
-    if (!request || typeof request.language !== 'string') {
-      return Object.freeze({ candidates: Object.freeze([]), literalFallback: literalFallback(''), expansions: 0, ruleCandidates: 0, budgetExhausted: false });
-    }
-    const pack = registry.get(request.language);
-    const index = indexes.get(request.language);
-    return pack && index
-      ? collectCandidates(pack, request, index)
-      : Object.freeze({
-        candidates: Object.freeze([]),
-        literalFallback: literalFallback(typeof request.raw === 'string' ? request.raw : ''),
-        expansions: 0,
-        ruleCandidates: 0,
-        budgetExhausted: false,
-      });
-  };
-  const suggest = (request: TokenRequest): readonly Candidate[] => suggestDetailed(request).candidates;
-  return Object.freeze({
-    suggest,
-    suggestDetailed,
-    assessConfidence(language: LanguageId, candidates: readonly Candidate[]): ConfidenceAssessment {
-      const pack = registry.get(language);
-      if (!pack || !Array.isArray(candidates)) {
-        return Object.freeze({ topCandidateId: null, score: null, threshold: null, calibrated: false, canAutoCommit: false });
-      }
-      return assessPackConfidence(pack, candidates);
-    },
-    canAutoCommit(request: TokenRequest, candidate: Candidate): boolean {
-      if (!request || typeof request.language !== 'string' || !registry.get(request.language) || !isValidCandidate(candidate, request.language)) return false;
-      const candidates = suggest(request);
-      const assessment = assessPackConfidence(registry.get(request.language)!, candidates);
-      const top = candidates[0];
-      return Boolean(assessment.canAutoCommit && top && top.id === candidate.id && top.text === candidate.text && top.source === candidate.source && top.score === candidate.score);
-    },
-    canContinueToken(language: LanguageId, raw: string): boolean {
-      const pack = registry.get(language);
-      const index = indexes.get(language);
-      if (!pack || !index) return false;
-      const key = normalizeAliasPrefix(raw);
-      if (!key) return false;
-      // Ordinary ASCII letters remain collectable without a pack match. Once a separator
-      // appears, the complete prefix must be declared by a reviewed pack alias.
-      return !/['-]/.test(key) || index.aliasPrefixes.has(key);
-    },
-    literalFallback,
-  });
+  return createEngineApi((language) => registry.get(language), indexes);
 }
 
 export { PackRegistry, createPackRegistry } from './registry.ts';
