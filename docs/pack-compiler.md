@@ -31,7 +31,7 @@ node scripts/packs/compile.mjs --input pack-source.json --out /tmp/lipi-pack
 
 The output directory contains only generated pack artifacts; do not place source archives or private review ledgers in the repository. Provenance references preserve source-row lineage in the emitted pack while the manifest carries licensing and attribution notices.
 
-Reviewed aliases may declare `variantType` as `consonant-distinction`, `vowel-length`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. The compiled manifest reports natural aliases and entries with multiple natural Roman variants, counts for these named alias classes, plus native forms containing Devanagari nasalization marks, virama conjuncts, nukta and Marathi `ळ`.
+Reviewed aliases may declare `variantType` as `consonant-distinction`, `vowel-length`, `vowel-spelling`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. The compiled manifest reports natural aliases and entries with multiple natural Roman variants, counts for these named alias classes, and language-specific virama conjuncts. It also counts Devanagari nasalization marks, nukta and Marathi `ळ`.
 
 Run the L13 pair readiness gate with the reviewed Hindi and Marathi pack-source JSONs. It compiles and checks both inputs, requiring at least 5,000 reviewed common entries, two proficient reviewers in each pack, the native-reviewed PRD starter example for each language, natural Roman variation, all named alias review classes, actual nasalization, conjunct and nukta forms, Marathi `ळ` coverage and separate pack and ranking-policy IDs.
 
@@ -60,6 +60,29 @@ node scripts/packs/check-l17-pack.mjs \
 ```
 
 Freeze and score Tamil's separate `calibration` corpus with the validation commands below. Report common top-1/top-5 and variant top-5 against ≥90%, ≥98%, and ≥90% targets respectively, with denominators and all other slices retained. The validation report must say `finalHoldoutSignOff: false`; L26 owns independent holdout sign-off. The readiness gate requires a passed L13 report with distinct Hindi/Marathi pack and ranking-policy identities. It does not establish source-row clearance, reviewer ownership, or final holdout quality.
+
+## Bengali pack and reviewed orthography fixtures
+
+L18 uses the shared pack-source contract. Mark reviewed alternate Roman vowel spellings with `variantType: "vowel-spelling"` and conjunct spellings with `variantType: "conjunct"`; preserve each source row and reviewer decision. The compiler's `conjunctForms` count uses the pack's own script virama, including Bengali U+09CD.
+
+Bengali orthography fixtures are stored in `bn/orthography-fixtures.json` with the same top-level schema as Tamil fixtures: `{ "schemaVersion": 1, "id": "…", "language": "bn", "sources": [...], "reviewers": [...], "fixtures": [...] }`. Each fixture has an `id`, `kind`, `input`, `expected`, source-row `provenance`, and `review`. The required kinds are:
+
+- `unicode-spelling`: Bengali-script text canonically equivalent to its NFC `expected` spelling;
+- `punctuation`: a Roman input line and reviewed Bengali output with the exact punctuation sequence preserved, including Bengali danda (`।` or `॥`);
+- `literal-name`: a Roman name whose expected output is byte-for-byte the original input, proving that names remain literal.
+
+Each fixture requires approvals from two proficient Bengali reviewers. Synthetic or pending fixtures cannot establish readiness. The L18 readiness gate checks at least 5,000 reviewed common entries, two proficient reviewers, natural Roman variation, vowel-spelling and conjunct aliases, actual Bengali virama conjunct forms, all three reviewed fixture kinds, and a passed L13 report.
+
+```sh
+node scripts/packs/compile.mjs --input bn/pack-source.json --out /tmp/lipi-bn-pack
+node scripts/packs/check-l18-pack.mjs \
+  --pack bn/pack-source.json \
+  --fixtures bn/orthography-fixtures.json \
+  --l13-readiness l13-readiness.json \
+  --out bn/l18-readiness.json
+```
+
+Freeze and score Bengali's separate reviewed `calibration` corpus using the validation commands below with `bn/pack-source.json` and `bn/validation.json`. Report common top-1/top-5 and variant top-5 against ≥90%, ≥98%, and ≥90%, respectively, with hit counts, denominators, correction/fallback/literal rates, and all other slices. A validation report must retain `finalHoldoutSignOff: false`; L26 owns the independent holdout sign-off. The readiness report does not establish source-row clearance or final quality.
 
 ## Evaluation corpus schema v1
 
