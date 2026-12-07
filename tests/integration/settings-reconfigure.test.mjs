@@ -30,12 +30,14 @@ function vault(settings = createDefaultSettings()) {
         view.transactions.push(transaction);
       },
       type(word) {
-        const from = state.selection.main.head;
-        view.dispatch({
-          changes: { from, insert: word },
-          selection: { anchor: from + word.length },
-          effects: sessionInput.of("letter"),
-        });
+        for (const letter of word) {
+          const from = state.selection.main.head;
+          view.dispatch({
+            changes: { from, insert: letter },
+            selection: { anchor: from + letter.length },
+            effects: /^[A-Za-z]$/.test(letter) ? sessionInput.of("letter") : undefined,
+          });
+        }
       },
       focus() { active = view; },
     };

@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { StreamLanguage } from "@codemirror/language";
+import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
+import { history, redo, undo } from "@codemirror/commands";
+import { InputOwnership } from "../../editor/input-handler.ts";
+import { markdownContextField } from "../../editor/context.ts";
+import {
+  activeSessionToken,
+  createSessionField,
+} from "../../editor/session-field.ts";
+
+const proseLanguage = StreamLanguage.define({
+  token(stream) {
+    stream.skipToEnd();
+    return null;
+  },
+});
+
+function editor(doc = "", selection = { anchor: doc.length }) {
+  const mode = () => ({ enabled: true, language: "hi" });
+  const field = createSessionField(mode, mode, () => null);
+  let state = EditorState.create({
+    doc,
+    selection,
+    extensions: [field, markdownContextField, proseLanguage, history(), EditorState.allowMultipleSelections.of(true)],
+  });
+  const view = {
+    get state() { return state; },
+    composing: false,
+    dom: { contains: () => true },
+    dispatch(spec) {
+      state = spec instanceof Transaction ? spec.state : state.update(spec).state;
+    },
+  };
+  const owner = new InputOwnership(view, field, false);
+  return {
+    state: () => state,
+    view,
+    owner,
+    field,
+    type(text, userEvent = "input.type") {
+      const from = state.selection.main.head;
+      const ranges = state.selection.ranges;
+      const transaction = state.update({
+        changes: ranges.map((range) => ({ from: range.from, to: range.to, insert: text })),
+        selection: EditorSelection.create(
+          ranges.map((range) => EditorSelection.cursor(range.head + text.length)),
+          state.selection.mainIndex,
+        ),
+        annotations: Transaction.userEvent.of(userEvent),
+      });
+      const handled = owner.handleInput(from, from, text, () => transaction);
+      if (!handled) view.dispatch(transaction);
+      owner.update({ transactions: [transaction] });
+      return handled;
+    },
+    destroy() { owner.destroy(); },
+  };
+}
+
+test("only exact single ASCII input.type insertions acquire a fresh token", () => {
+  const view = editor();
+  assert.equal(view.type("n"), true);
+  assert.equal(view.type("a"), true);
+  assert.equal(view.type("m"), true);
+  assert.deepEqual(activeSessionToken(view.state().field(view.field)), { from: 0, to: 3, raw: "nam" });
+
+  const multi = editor();
+  assert.equal(multi.type("namaste"), false);
+  assert.equal(multi.state().doc.toString(), "namaste");
+  assert.equal(activeSessionToken(multi.state().field(multi.field)), null);
+
+  const paste = editor();
+  assert.equal(paste.type("n", "input.paste"), false);
+  assert.equal(paste.state().doc.toString(), "n");
+  assert.equal(activeSessionToken(paste.state().field(paste.field)), null);
+
+  const dropped = editor();
+  assert.equal(dropped.type("n", "input.drop"), false);
+  assert.equal(dropped.state().doc.toString(), "n");
+  assert.equal(activeSessionToken(dropped.state().field(dropped.field)), null);
+
+  const programmatic = editor();
+  programmatic.view.dispatch({ changes: { from: 0, insert: "namaste" }, selection: { anchor: 7 } });
+  assert.equal(programmatic.state().doc.toString(), "namaste");
+  assert.equal(activeSessionToken(programmatic.state().field(programmatic.field)), null);
+});
+
+test("stale raw ranges, old-word edits, and multicursor input stay exact and unowned", () => {
+  const stale = editor();
+  stale.type("n");
+  stale.view.dispatch({ changes: { from: 0, to: 1, insert: "x" }, selection: { anchor: 1 } });
+  assert.equal(stale.state().doc.toString(), "x");
+  assert.equal(activeSessionToken(stale.state().field(stale.field)), null);
+
+  const oldWord = editor("namaste", { anchor: 3 });
+  assert.equal(oldWord.type("a"), false);
+  assert.equal(oldWord.state().doc.toString(), "namaaste");
+  assert.equal(activeSessionToken(oldWord.state().field(oldWord.field)), null);
+
+  const protectedText = editor("`code`", { anchor: 3 });
+  assert.equal(protectedText.type("x"), false);
+  assert.equal(protectedText.state().doc.toString(), "`coxde`");
+  assert.equal(activeSessionToken(protectedText.state().field(protectedText.field)), null);
+
+  const multiple = editor(" ");
+  multiple.view.dispatch({
+    selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(1)]),
+  });
+  assert.equal(multiple.type("n"), false);
+  assert.equal(multiple.state().doc.toString(), "n n");
+  assert.equal(multiple.state().field(multiple.field).phase, "Paused");
+  assert.equal(multiple.state().field(multiple.field).reason, "selection");
+});
+
+test("history replay preserves document text and never reclaims the replayed input", () => {
+  const view = editor();
+  assert.equal(view.type("n"), true);
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "");
+  assert.equal(activeSessionToken(view.state().field(view.field)), null);
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "n");
+  assert.equal(activeSessionToken(view.state().field(view.field)), null);
+});
+
+test("composition text remains exact through settlement, then fresh typed input resumes", async () => {
+  const view = editor();
+  view.owner.startComposition();
+  assert.equal(view.state().field(view.field).reason, "composition");
+  view.owner.endComposition();
+  assert.equal(view.type("नम ", "input.type.compose"), false);
+  assert.equal(view.state().doc.toString(), "नम ");
+  assert.equal(activeSessionToken(view.state().field(view.field)), null);
+  await Promise.resolve();
+  assert.equal(view.state().field(view.field).phase, "Ready");
+
+  assert.equal(view.type("r"), true);
+  assert.equal(view.state().doc.toString(), "नम r");
+  assert.deepEqual(activeSessionToken(view.state().field(view.field)), { from: 3, to: 4, raw: "r" });
+});
+
+test("a composition transaction before compositionend does not settle ownership by itself", async () => {
+  const view = editor();
+  view.owner.startComposition();
+  assert.equal(view.type("नम ", "input.type.compose"), false);
+  assert.equal(view.state().doc.toString(), "नम ");
+  view.owner.endComposition();
+  await Promise.resolve();
+  assert.equal(view.state().field(view.field).reason, "composition");
+
+  view.owner.recordFreshKey({
+    isComposing: false,
+    repeat: false,
+    isTrusted: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    key: "r",
+    target: null,
+  });
+  assert.equal(view.type("r"), true);
+  assert.equal(view.state().doc.toString(), "नम r");
+});
+
+test("an untagged post-composition edit resumes only with a matching distinct key", () => {
+  const view = editor();
+  view.owner.startComposition();
+  view.owner.endComposition();
+  view.owner.recordFreshKey({
+    isComposing: false,
+    repeat: false,
+    isTrusted: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    key: "s",
+    target: null,
+  });
+  assert.equal(view.type("s"), true);
+  assert.equal(view.state().doc.toString(), "s");
+  assert.deepEqual(activeSessionToken(view.state().field(view.field)), { from: 0, to: 1, raw: "s" });
+
+  const mismatch = editor();
+  mismatch.owner.startComposition();
+  mismatch.owner.endComposition();
+  mismatch.owner.recordFreshKey({
+    isComposing: false,
+    repeat: false,
+    isTrusted: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    key: "x",
+    target: null,
+  });
+  assert.equal(mismatch.type("s"), false);
+  assert.equal(mismatch.state().doc.toString(), "s");
+  assert.equal(mismatch.state().field(mismatch.field).reason, "composition");
+});

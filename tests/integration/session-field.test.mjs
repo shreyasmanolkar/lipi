@@ -24,8 +24,11 @@ function editor(doc = "") {
       this.dispatch({ changes: { from, to, insert }, selection: { anchor: head }, effects });
     },
     type(text) {
-      const from = state.selection.main.head;
-      this.edit(from, from, text, from + text.length, sessionInput.of("letter"));
+      for (const character of text) {
+        const from = state.selection.main.head;
+        this.edit(from, from, character, from + character.length,
+          /^[A-Za-z]$/.test(character) ? sessionInput.of("letter") : undefined);
+      }
     },
   };
 }
@@ -79,13 +82,21 @@ test("only fresh owned input starts collection; overlong tokens remain literal",
   assert.equal(view.session.phase, "Ready");
   view.edit(7, 7, " paste ", 14);
   assert.equal(view.session.phase, "Ready");
-  view.type("a".repeat(64));
-  assert.equal(view.session.phase, "Collecting");
-  view.type("a");
-  assert.equal(view.session.phase, "Literal");
-  view.edit(78, 79, "", 78, sessionInput.of("backspace"));
-  assert.equal(view.session.phase, "Literal");
-  view.dispatch({ selection: { anchor: 0 } });
+  const fresh = editor("old ");
+  fresh.type("a".repeat(64));
+  assert.equal(fresh.session.phase, "Collecting");
+  fresh.type("a");
+  assert.equal(fresh.session.phase, "Literal");
+  fresh.edit(68, 69, "", 68, sessionInput.of("backspace"));
+  assert.equal(fresh.session.phase, "Literal");
+  fresh.dispatch({ selection: { anchor: 0 } });
+  assert.equal(fresh.session.phase, "Ready");
+});
+
+test("one session input effect cannot claim an unproved multi-character insertion", () => {
+  const view = editor();
+  view.edit(0, 0, "namaste", 7, sessionInput.of("letter"));
+  assert.equal(view.state.doc.toString(), "namaste");
   assert.equal(view.session.phase, "Ready");
 });
 
