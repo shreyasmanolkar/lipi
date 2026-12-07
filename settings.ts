@@ -27,6 +27,7 @@ export interface PluginSettings {
   candidateNumberMode: CandidateNumberMode;
   smartBackspace: boolean;
   bypassGroups: Record<BypassGroup, boolean>;
+  wikiAliasProse: boolean;
   diagnostics: boolean;
 }
 
@@ -54,6 +55,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     identifiers: true,
     templates: true,
   },
+  wikiAliasProse: false,
   diagnostics: false,
 };
 
@@ -89,9 +91,10 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
     "candidateNumberMode",
     "smartBackspace",
     "bypassGroups",
+    "wikiAliasProse",
     "diagnostics",
   ] as const;
-  if (!hasOnlyKeys(value, expectedKeys) || expectedKeys.some((key) => !(key in value))) return undefined;
+  if (!hasOnlyKeys(value, expectedKeys) || expectedKeys.some((key) => key !== "wikiAliasProse" && !(key in value))) return undefined;
 
   if (!isLanguage(value.defaultLanguage) || value.defaultLanguage === "en") return undefined;
   if (!Array.isArray(value.enabledLanguages) || value.enabledLanguages.length === 0) return undefined;
@@ -104,6 +107,8 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
   if (typeof value.candidateNavigationKeys !== "boolean") return undefined;
   if (value.candidateNumberMode !== "after-navigation" && value.candidateNumberMode !== "direct") return undefined;
   if (typeof value.smartBackspace !== "boolean" || typeof value.diagnostics !== "boolean") return undefined;
+
+  if ("wikiAliasProse" in value && typeof value.wikiAliasProse !== "boolean") return undefined;
 
   const bypassGroups = value.bypassGroups;
   if (!isRecord(bypassGroups) || !hasOnlyKeys(bypassGroups, BYPASS_GROUPS)) return undefined;
@@ -121,6 +126,7 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
     bypassGroups: Object.fromEntries(
       BYPASS_GROUPS.map((group) => [group, bypassGroups[group]]),
     ) as Record<BypassGroup, boolean>,
+    wikiAliasProse: value.wikiAliasProse === true,
     diagnostics: value.diagnostics,
   };
 }
