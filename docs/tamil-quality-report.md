@@ -20,7 +20,11 @@ The validation report must be generated from a frozen, reviewed Tamil calibratio
 
 ## How to produce the report
 
-Complete the L13 prerequisite and clear Tamil source rows with two proficient reviewers. Add `ta/pack-source.json`, `ta/orthography-fixtures.json`, and a frozen `ta/validation.json` outside the sealed L26 holdout workflow. Then run:
+Start with the [audited Dakshina lexicons](dakshina-audit.md#extracted-lexicons) and the [review pilot](corpus-plan.md#automated-pilot-preparation). Give each Tamil reviewer a copy of the blind prompts before sharing the source aliases. Use the evidence worksheet to record decisions against the original TSV rows. For bulk review, apply the same rubric to training candidates and retain at least 5,000 approved common forms with reviewed aliases. Preserve the source version, member path, line numbers and license notice.
+
+Use development rows and separately cleared reviewer-authored examples to prepare a reviewed calibration corpus. Resolve overlaps with training and reserve the test rows for the L26 holdout workflow. Record Unicode spelling and punctuation judgments in the separate fixture file.
+
+Complete L13 and prepare `ta/pack-source.json`, `ta/orthography-fixtures.json`, and `ta/validation.json`. Then run:
 
 ```sh
 node scripts/packs/compile.mjs --input ta/pack-source.json --out /tmp/lipi-ta-pack
