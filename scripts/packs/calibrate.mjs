@@ -19,7 +19,7 @@ try {
   const corpus = await readJson(options['--corpus']);
   const predictions = await readJson(options['--predictions']);
   if (pack.language !== corpus.language) throw new Error('pack and calibration languages must match');
-  const report = calibrateThreshold(corpus, predictions, pack.rankingPolicy.autoCommit.targetPrecision);
+  const report = calibrateThreshold(corpus, predictions, pack.rankingPolicy.autoCommit.targetPrecision, pack);
   await writeJson(options['--out'], report);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 } catch (error) {

@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { predictCorpus } from '../../scripts/packs/prediction-lib.mjs';
 import {
   auditOverlap,
+  auditValidationOverlap,
   calibrateThreshold,
   combineEvaluationReports,
   compilePack,
   evaluateCorpus,
+  evaluateValidationCorpus,
   freezeManifest,
+  freezeValidationManifest,
+  predictionPackMetadata,
+  reportL13PackReadiness,
 } from '../../scripts/packs/lib.mjs';
 
 const source = {
@@ -63,6 +69,7 @@ function buildPack() {
         normalizedKey: 'xtrain',
         naturalness: 'natural',
         attestationCount: 2,
+        variantType: 'nukta',
         ambiguity: 'unambiguous',
         provenance: sourceRef('train-row-1'),
         review: structuredClone(approved),
@@ -71,6 +78,53 @@ function buildPack() {
     rules: [],
     notices: [],
   };
+}
+
+function buildL13ReadyPack(language) {
+  const pack = buildPack();
+  pack.id = `${language}-synthetic-review-ready`;
+  pack.language = language;
+  pack.reviewers = [
+    { id: reviewer.id, proficiency: 'proficient', languages: [language] },
+    { id: `${language}-independent-reviewer`, proficiency: 'proficient', languages: [language] },
+  ];
+  const variants = ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta'];
+  pack.entries = [{
+    id: `${language}-reviewed-form`,
+    native: (language === 'mr' ? 'क़ंक्लळ' : 'क़ंक्ल').normalize('NFC'),
+    commonness: 'common',
+    provenance: sourceRef(`${language}-source-form`),
+    review: structuredClone(approved),
+    aliases: variants.map((variantType, index) => {
+      const text = `alias${String.fromCharCode(97 + index)}`;
+      return {
+        text,
+        normalizedKey: text,
+        naturalness: 'natural',
+        variantType,
+        ambiguity: 'unambiguous',
+        provenance: sourceRef(`${language}-source-alias-${index}`),
+        review: structuredClone(approved),
+      };
+    }),
+  }];
+  const example = language === 'hi' ? { input: 'namaste', native: 'नमस्ते' } : { input: 'namaskar', native: 'नमस्कार' };
+  pack.entries.push({
+    id: `${language}-prd-starter-example`,
+    native: example.native,
+    commonness: 'common',
+    provenance: sourceRef(`${language}-prd-starter-source`),
+    review: structuredClone(approved),
+    aliases: [{
+      text: example.input,
+      normalizedKey: example.input,
+      naturalness: 'natural',
+      ambiguity: 'unambiguous',
+      provenance: sourceRef(`${language}-prd-starter-source`),
+      review: structuredClone(approved),
+    }],
+  });
+  return pack;
 }
 
 function letters(index) {
@@ -152,6 +206,7 @@ function makeCalibration() {
     reviewers: [reviewer],
     cases: [
       makeCase('cal-native', 'common', 'calibrate', { kind: 'native', accepted: ['मापन'] }),
+      makeCase('cal-variant', 'variant', 'variantinput', { kind: 'native', accepted: ['परिवर्तन'] }),
       makeCase('cal-literal', 'literal', 'keepenglish', { kind: 'latin' }, { literalKind: 'english' }),
     ],
   };
@@ -165,6 +220,9 @@ test('pack compiler is deterministic and carries review and provenance into the 
   assert.equal(first.manifestText, second.manifestText);
   assert.equal(first.manifest.counts.entries, 1);
   assert.equal(first.manifest.counts.aliases, 1);
+  assert.equal(first.manifest.counts.reviewedNaturalAliases, 1);
+  assert.equal(first.manifest.counts.entriesWithNaturalRomanVariants, 0);
+  assert.equal(first.manifest.counts.variantAliases.nukta, 1);
   assert.match(first.assetText, /synthetic-fixture/);
   assert.match(first.noticeText, /CC0-1.0/);
 
@@ -246,6 +304,7 @@ test('holdout report separates top-k, correction, fallback and literal denominat
   const predictions = {
     schemaVersion: 1,
     corpusId: holdout.id,
+    pack: predictionPackMetadata(pack),
     rows: holdout.cases.map((item) => item.expected.kind === 'native'
       ? { caseId: item.id, candidates: [{ text: item.expected.accepted[0], score: 0.99 }], automatic: { kind: 'native', text: item.expected.accepted[0] } }
       : { caseId: item.id, candidates: [], automatic: { kind: 'latin', text: item.input } }),
@@ -267,12 +326,79 @@ test('threshold calibration includes literal cases when measuring precision', ()
     corpusId: corpus.id,
     rows: [
       { caseId: 'cal-native', candidates: [{ text: 'मापन', score: 0.9 }] },
+      { caseId: 'cal-variant', candidates: [{ text: 'परिवर्तन', score: 0.95 }] },
       { caseId: 'cal-literal', candidates: [{ text: 'कीप', score: 0.8 }] },
     ],
   }, 0.95);
   assert.equal(report.result.threshold, 0.9);
   assert.equal(report.result.precision, 1);
-  assert.equal(report.result.coverage, 0.5);
+  assert.equal(report.result.coverage, 2 / 3);
+});
+
+test('frozen validation reports rank common and variant cases without using the final holdout', () => {
+  const pack = buildPack();
+  const corpus = makeCalibration();
+  const overlap = auditValidationOverlap(pack, corpus);
+  assert.equal(overlap.passed, true);
+  const manifest = freezeValidationManifest(pack, corpus);
+  assert.equal(manifest.counts.common.nativeTargets, 1);
+  assert.equal(manifest.counts.variant.nativeTargets, 1);
+  const predictions = {
+    schemaVersion: 1,
+    corpusId: corpus.id,
+    pack: predictionPackMetadata(pack),
+    rows: corpus.cases.map((item) => item.expected.kind === 'native'
+      ? { caseId: item.id, candidates: [{ text: item.expected.accepted[0], score: 0.99 }], automatic: { kind: 'native', text: item.expected.accepted[0] } }
+      : { caseId: item.id, candidates: [], automatic: { kind: 'latin', text: item.input } }),
+  };
+  const report = evaluateValidationCorpus(pack, corpus, manifest, predictions);
+  assert.equal(report.finalHoldoutSignOff, false);
+  assert.deepEqual(report.slices.common.top1, { hits: 1, denominator: 1, rate: 1 });
+  assert.deepEqual(report.slices.variant.top5, { hits: 1, denominator: 1, rate: 1 });
+  assert.equal(report.targetAssessment.allTargetsPassed, true);
+
+  const retuned = structuredClone(pack);
+  retuned.rankingPolicy.version = '2';
+  const retunedPredictions = { ...predictions, pack: predictionPackMetadata(retuned) };
+  const retunedReport = evaluateValidationCorpus(retuned, corpus, manifest, retunedPredictions);
+  assert.equal(retunedReport.rankingPolicy.version, '2', 'a frozen corpus can be reused while ranking policy is tuned');
+  assert.throws(() => evaluateValidationCorpus(retuned, corpus, manifest, predictions), /different pack or ranking policy/);
+
+  const changed = structuredClone(corpus);
+  changed.cases[0].input = 'changedcase';
+  assert.throws(() => evaluateValidationCorpus(pack, changed, manifest, predictions), /frozen manifest hash/);
+
+  const overlapping = structuredClone(corpus);
+  overlapping.cases[0].input = 'xtrain';
+  assert.equal(auditValidationOverlap(pack, overlapping).passed, false);
+  assert.throws(() => freezeValidationManifest(pack, overlapping), /training overlap audit/);
+});
+
+test('offline validation prediction generation uses the local engine and stamps the pack policy', () => {
+  const pack = buildPack();
+  const corpus = makeCalibration();
+  const predictions = predictCorpus(pack, corpus);
+  assert.equal(predictions.corpusId, corpus.id);
+  assert.deepEqual(predictions.pack, predictionPackMetadata(pack));
+  assert.equal(predictions.rows.length, corpus.cases.length);
+  assert.ok(predictions.rows.every((row) => row.automatic.kind === 'latin'));
+});
+
+test('L13 readiness requires reviewed volume, independent reviewers and orthographic coverage', () => {
+  const hindi = reportL13PackReadiness(buildL13ReadyPack('hi'), { minimumCommonForms: 1 });
+  const marathi = reportL13PackReadiness(buildL13ReadyPack('mr'), { minimumCommonForms: 1 });
+  assert.equal(hindi.ready, true);
+  assert.equal(hindi.coverage.nuktaForms.actual, 1);
+  assert.equal(hindi.coverage.nasalizationForms.actual, 1);
+  assert.ok(hindi.coverage.conjunctForms.actual >= 1);
+  assert.equal(marathi.ready, true);
+  assert.equal(marathi.coverage.marathiLlaForms.actual, 1);
+
+  const incomplete = reportL13PackReadiness(buildPack());
+  assert.equal(incomplete.ready, false);
+  assert.match(incomplete.failures.join(' '), /minimumReviewedCommonForms/);
+  assert.match(incomplete.failures.join(' '), /proficientReviewers/);
+  assert.match(incomplete.failures.join(' '), /vowel-length/);
 });
 
 test('batch evaluation assembles all four language reports without merging denominators', () => {

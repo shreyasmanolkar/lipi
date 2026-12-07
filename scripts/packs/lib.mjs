@@ -285,7 +285,7 @@ function validatePack(input) {
       if (alias.normalizedKey !== key) fail(`alias ${text} normalizedKey must be ${key}`);
       if (!['natural', 'acceptable'].includes(alias.naturalness)) fail(`alias ${text} needs a reviewed naturalness decision`);
       if (alias.attestationCount !== undefined) integer(alias.attestationCount, `alias ${text}.attestationCount`, 1);
-      if (alias.variantType !== undefined && !['vowel-length', 'aspiration', 'nasalization', 'conjunct', 'gemination', 'consonant-distinction', 'other'].includes(alias.variantType)) {
+      if (alias.variantType !== undefined && !['vowel-length', 'aspiration', 'nasalization', 'conjunct', 'gemination', 'consonant-distinction', 'nukta', 'other'].includes(alias.variantType)) {
         fail(`alias ${text}.variantType is unsupported`);
       }
       if (!['unambiguous', 'ambiguous'].includes(alias.ambiguity)) fail(`alias ${text} has invalid ambiguity state`);
@@ -405,6 +405,12 @@ export function compilePack(input) {
     derivativeTerms: source.derivativeTerms,
   }));
   const aliasCount = pack.entries.reduce((sum, entry) => sum + entry.aliases.length, 0);
+  const variantAliases = Object.fromEntries(
+    ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta'].map((type) => [
+      type,
+      pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.variantType === type).length, 0),
+    ]),
+  );
   const manifest = {
     schemaVersion: 1,
     packId: pack.id,
@@ -418,9 +424,16 @@ export function compilePack(input) {
       commonForms: pack.entries.filter((entry) => entry.commonness === 'common').length,
       otherForms: pack.entries.filter((entry) => entry.commonness === 'other').length,
       aliases: aliasCount,
+      reviewedNaturalAliases: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.naturalness === 'natural').length, 0),
+      entriesWithNaturalRomanVariants: pack.entries.filter((entry) => entry.aliases.filter((alias) => alias.naturalness === 'natural').length > 1).length,
       attestedAliases: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.attestationCount !== undefined).length, 0),
       sourceAttestations: pack.entries.reduce((sum, entry) => sum + entry.aliases.reduce((aliasSum, alias) => aliasSum + (alias.attestationCount ?? 0), 0), 0),
       ambiguousAliases: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.ambiguity === 'ambiguous').length, 0),
+      variantAliases,
+      nuktaForms: pack.entries.filter((entry) => entry.native.normalize('NFD').includes('\u093c')).length,
+      nasalizationForms: pack.entries.filter((entry) => /[\u0901\u0902]/u.test(entry.native.normalize('NFD'))).length,
+      conjunctForms: pack.entries.filter((entry) => entry.native.includes('\u094d')).length,
+      marathiLlaForms: pack.language === 'mr' ? pack.entries.filter((entry) => entry.native.includes('ळ')).length : 0,
       rules: pack.rules.length,
       reviewers: pack.reviewers.length,
       provenanceRefs: pack.entries.reduce((sum, entry) => sum + entry.provenance.length + entry.aliases.reduce((aliasSum, alias) => aliasSum + alias.provenance.length, 0), 0) + pack.rules.reduce((sum, rule) => sum + rule.provenance.length, 0),
@@ -445,6 +458,63 @@ export function compilePack(input) {
     '',
   ].join('\n');
   return { pack, assetText, manifest, manifestText: `${canonicalStringify(manifest)}\n`, noticeText };
+}
+
+export function reportL13PackReadiness(packInput, { minimumCommonForms = 5000 } = {}) {
+  integer(minimumCommonForms, 'minimumCommonForms', 1);
+  const compiled = compilePack(packInput);
+  const { pack, manifest } = compiled;
+  if (!['hi', 'mr'].includes(pack.language)) fail(`L13 readiness supports Hindi and Marathi, not ${pack.language}`);
+  const counts = manifest.counts;
+  const requiredVariants = ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta'];
+  const starterExample = pack.language === 'hi'
+    ? { input: 'namaste', native: 'नमस्ते' }
+    : { input: 'namaskar', native: 'नमस्कार' };
+  const reviewedStarterExample = pack.entries.some((entry) => entry.commonness === 'common'
+    && entry.native === starterExample.native
+    && entry.aliases.some((alias) => alias.normalizedKey === starterExample.input));
+  const coverage = {
+    minimumReviewedCommonForms: { required: minimumCommonForms, actual: counts.commonForms, passed: counts.commonForms >= minimumCommonForms },
+    proficientReviewers: { required: 2, actual: pack.reviewers.length, reviewerIds: pack.reviewers.map((item) => item.id), passed: pack.reviewers.length >= 2 },
+    naturalRomanVariation: { required: 1, actual: counts.entriesWithNaturalRomanVariants, passed: counts.entriesWithNaturalRomanVariants >= 1 },
+    reviewedPrdStarterExample: { input: starterExample.input, native: starterExample.native, passed: reviewedStarterExample },
+    variantAliases: Object.fromEntries(requiredVariants.map((type) => [type, { required: 1, actual: counts.variantAliases[type], passed: counts.variantAliases[type] >= 1 }])),
+    nuktaForms: { required: 1, actual: counts.nuktaForms, passed: counts.nuktaForms >= 1 },
+    nasalizationForms: { required: 1, actual: counts.nasalizationForms, passed: counts.nasalizationForms >= 1 },
+    conjunctForms: { required: 1, actual: counts.conjunctForms, passed: counts.conjunctForms >= 1 },
+    marathiLlaForms: pack.language === 'mr'
+      ? { required: 1, actual: counts.marathiLlaForms, passed: counts.marathiLlaForms >= 1 }
+      : { required: 0, actual: 0, passed: true },
+  };
+  const failures = [];
+  for (const [key, check] of Object.entries(coverage)) {
+    if (key === 'variantAliases') {
+      for (const [type, variantCheck] of Object.entries(check)) if (!variantCheck.passed) failures.push(`missing reviewed ${type} alias case`);
+    } else if (key === 'reviewedPrdStarterExample') {
+      if (!check.passed) failures.push(`missing reviewed PRD starter example ${check.input} → ${check.native}`);
+    } else if (!check.passed) failures.push(`${key} has ${check.actual}; requires ${check.required}`);
+  }
+  return {
+    schemaVersion: 1,
+    language: pack.language,
+    packId: pack.id,
+    packVersion: pack.packVersion,
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    counts,
+    coverage,
+    ready: failures.length === 0,
+    failures,
+  };
+}
+
+export function predictionPackMetadata(packInput) {
+  const pack = compilePack(packInput).pack;
+  return {
+    id: pack.id,
+    version: pack.packVersion,
+    sha256: sha256(`${canonicalStringify(pack)}\n`),
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+  };
 }
 
 export async function readJson(path) {
@@ -649,11 +719,81 @@ export function auditOverlap(pack, calibrationInput, holdoutInput) {
   return report;
 }
 
-function validatePredictionFile(input, corpus, { requireDecision = true } = {}) {
+export function auditValidationOverlap(packInput, validationInput) {
+  const pack = compilePack(packInput).pack;
+  const validation = normalizeCorpus(validationInput);
+  if (validation.split !== 'calibration') fail('validation overlap audit requires a calibration corpus');
+  if (pack.language !== validation.language) fail('pack and validation languages must match');
+  const training = packVocabulary(pack);
+  const validationKeys = corpusVocabulary(validation);
+  const intersectionCount = (left, right) => {
+    const examples = [];
+    for (const [key, ids] of left) {
+      if (right.has(key)) examples.push({ trainingIds: [...ids].sort(compareText), validationIds: [...right.get(key)].sort(compareText) });
+    }
+    return { count: examples.length, examples: examples.slice(0, 10) };
+  };
+  const overlaps = {
+    aliases: intersectionCount(training.aliases, validationKeys.aliases),
+    nativeForms: intersectionCount(training.natives, validationKeys.natives),
+    equivalenceGroups: intersectionCount(training.groups, validationKeys.groups),
+  };
+  return {
+    language: pack.language,
+    validationSetId: validation.id,
+    overlaps,
+    passed: Object.values(overlaps).every((overlap) => overlap.count === 0),
+  };
+}
+
+export function freezeValidationManifest(packInput, validationInput) {
+  const pack = compilePack(packInput).pack;
+  const validation = normalizeCorpus(validationInput);
+  if (validation.split !== 'calibration') fail('validation freeze requires a calibration corpus');
+  if (pack.language !== validation.language) fail('pack and validation languages must match');
+  const overlapAudit = auditValidationOverlap(pack, validation);
+  if (!overlapAudit.passed) fail('cannot freeze validation set: training overlap audit found shared keys');
+  const counts = Object.fromEntries([...SLICES].sort().map((slice) => {
+    const items = validation.cases.filter((item) => item.slice === slice);
+    return [slice, { cases: items.length, nativeTargets: items.filter((item) => item.expected.kind === 'native').length }];
+  }));
+  if (!counts.common.nativeTargets || !counts.variant.nativeTargets) {
+    fail('validation freeze requires at least one reviewed common and one reviewed variant native target');
+  }
+  return {
+    schemaVersion: 1,
+    kind: 'validation',
+    language: validation.language,
+    validationSetId: validation.id,
+    validationSetSha256: sha256(`${canonicalStringify(validation)}\n`),
+    counts: { ...counts, totalCases: validation.cases.length },
+    sources: validation.sources.map((item) => ({ ...item })),
+    reviewerIds: validation.reviewers.map((item) => item.id),
+    initiallyAuditedAgainst: { packId: pack.id, packVersion: pack.packVersion, rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version } },
+    overlapAudit,
+  };
+}
+
+function validatePredictionFile(input, corpus, { requireDecision = true, expectedPack = null } = {}) {
   const predictions = record(input, 'predictions');
-  exactKeys(predictions, ['schemaVersion', 'corpusId', 'rows'], 'predictions');
+  exactKeys(predictions, ['schemaVersion', 'corpusId', 'pack', 'rows'], 'predictions');
   if (predictions.schemaVersion !== 1) fail('predictions.schemaVersion must be 1');
   if (predictions.corpusId !== corpus.id) fail(`predictions.corpusId must be ${corpus.id}`);
+  if (expectedPack && predictions.pack === undefined) fail('predictions.pack metadata is required for scored pack reports');
+  if (predictions.pack !== undefined) {
+    const pack = record(predictions.pack, 'predictions.pack');
+    exactKeys(pack, ['id', 'version', 'sha256', 'rankingPolicy'], 'predictions.pack');
+    string(pack.id, 'predictions.pack.id');
+    string(pack.version, 'predictions.pack.version');
+    if (!/^[a-f\d]{64}$/i.test(string(pack.sha256, 'predictions.pack.sha256'))) fail('predictions.pack.sha256 must be a SHA-256 hex digest');
+    const rankingPolicy = record(pack.rankingPolicy, 'predictions.pack.rankingPolicy');
+    exactKeys(rankingPolicy, ['id', 'version'], 'predictions.pack.rankingPolicy');
+    string(rankingPolicy.id, 'predictions.pack.rankingPolicy.id');
+    string(rankingPolicy.version, 'predictions.pack.rankingPolicy.version');
+    if (expectedPack && canonicalStringify(pack) !== canonicalStringify(expectedPack)) {
+      fail('predictions were generated with a different pack or ranking policy');
+    }
+  }
   const rows = array(predictions.rows, 'predictions.rows');
   uniqueBy(rows, (row) => row.caseId, 'predictions.rows');
   const byId = new Map();
@@ -743,7 +883,14 @@ export function evaluateCorpus(corpusInput, manifest, predictionInput) {
   if (manifest.schemaVersion !== 1 || manifest.language !== corpus.language || manifest.holdoutSetId !== corpus.id || manifest.overlapAudit?.passed !== true) fail('frozen manifest does not match an overlap-cleared evaluation corpus');
   const corpusDigest = sha256(`${canonicalStringify(corpus)}\n`);
   if (manifest.corpusSha256 !== corpusDigest) fail('corpus content does not match frozen manifest hash');
-  const predictions = validatePredictionFile(predictionInput, corpus);
+  const predictions = validatePredictionFile(predictionInput, corpus, {
+    expectedPack: {
+      id: manifest.trainingPackId,
+      version: manifest.trainingPackVersion,
+      sha256: manifest.trainingPackSha256,
+      rankingPolicy: manifest.rankingPolicy,
+    },
+  });
   const slices = {};
   for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions);
   slices.all = scoreSlice(corpus.cases, predictions);
@@ -761,6 +908,53 @@ export function evaluateCorpus(corpusInput, manifest, predictionInput) {
       literalPreservation: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision preserves the exact original Roman input.',
       falseConversions: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision is native text.',
       mixed: 'One scored case per annotated span; distinct source-line count is reported in the corpus manifest.',
+    },
+    slices,
+  };
+}
+
+export function evaluateValidationCorpus(packInput, corpusInput, manifest, predictionInput) {
+  const pack = compilePack(packInput).pack;
+  const corpus = normalizeCorpus(corpusInput);
+  if (corpus.split !== 'calibration') fail('validation scoring requires a calibration corpus');
+  if (manifest.schemaVersion !== 1 || manifest.kind !== 'validation' || manifest.language !== corpus.language || manifest.validationSetId !== corpus.id) {
+    fail('frozen validation manifest does not match the validation corpus');
+  }
+  if (pack.language !== corpus.language) fail('pack and validation languages must match');
+  const corpusDigest = sha256(`${canonicalStringify(corpus)}\n`);
+  const packDigest = sha256(`${canonicalStringify(pack)}\n`);
+  if (manifest.validationSetSha256 !== corpusDigest) fail('validation corpus content does not match frozen manifest hash');
+  const overlapAudit = auditValidationOverlap(pack, corpus);
+  if (!overlapAudit.passed) fail('validation corpus overlaps the current training pack');
+  const predictions = validatePredictionFile(predictionInput, corpus, { expectedPack: predictionPackMetadata(pack) });
+  const slices = {};
+  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions);
+  slices.all = scoreSlice(corpus.cases, predictions);
+  const targets = {
+    commonTop1: { target: 0.9, actual: slices.common.top1.rate },
+    commonTop5: { target: 0.98, actual: slices.common.top5.rate },
+    variantTop5: { target: 0.9, actual: slices.variant.top5.rate },
+  };
+  for (const target of Object.values(targets)) target.passed = target.actual !== null && target.actual >= target.target;
+  return {
+    schemaVersion: 1,
+    reportKind: 'validation-ranking',
+    language: corpus.language,
+    validationSetId: corpus.id,
+    validationSetSha256: corpusDigest,
+    packId: pack.id,
+    packVersion: pack.packVersion,
+    packSha256: packDigest,
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    finalHoldoutSignOff: false,
+    targetAssessment: { targets, allTargetsPassed: Object.values(targets).every((target) => target.passed) },
+    denominatorDefinitions: {
+      top1: 'Cases with an adjudicated native target; hit when the first ranked candidate exactly matches an accepted NFC target.',
+      top5: 'Same denominator as top1; hit when any of the first five ranked candidates exactly matches an accepted NFC target.',
+      correction: 'Cases whose adjudicated expected action is a native conversion; hit when the automatic decision is an accepted NFC native target.',
+      latinFallback: 'All scored cases in the slice; hit when the automatic decision preserves the exact original Roman input as Latin.',
+      literalPreservation: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision preserves the exact original input.',
+      falseConversions: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision is native text.',
     },
     slices,
   };
@@ -785,11 +979,14 @@ export function combineEvaluationReports(reports) {
   return { schemaVersion: 1, denominatorDefinitions, languages };
 }
 
-export function calibrateThreshold(corpusInput, predictionInput, targetPrecision) {
+export function calibrateThreshold(corpusInput, predictionInput, targetPrecision, packInput = null) {
   const corpus = normalizeCorpus(corpusInput);
   if (corpus.split !== 'calibration') fail('threshold calibration requires a calibration corpus');
   number(targetPrecision, 'targetPrecision', 0, 1);
-  const rows = validatePredictionFile(predictionInput, corpus, { requireDecision: false });
+  const rows = validatePredictionFile(predictionInput, corpus, {
+    requireDecision: false,
+    ...(packInput ? { expectedPack: predictionPackMetadata(packInput) } : {}),
+  });
   const candidates = [...new Set([...rows.values()].filter((row) => row.candidates.length).map((row) => row.candidates[0].score))].sort((a, b) => a - b);
   let selected = null;
   for (const threshold of candidates) {
@@ -806,6 +1003,7 @@ export function calibrateThreshold(corpusInput, predictionInput, targetPrecision
     language: corpus.language,
     calibrationSetId: corpus.id,
     calibrationSetSha256: sha256(`${canonicalStringify(corpus)}\n`),
+    ...(packInput ? { pack: predictionPackMetadata(packInput) } : {}),
     targetPrecision,
     confidenceMetric: 'top1-score',
     denominatorDefinitions: {
