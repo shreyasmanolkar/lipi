@@ -96,6 +96,123 @@
 	border: 0;
 }
 
+.lipi-status-pill {
+	cursor: pointer;
+	user-select: none;
+}
+
+.lipi-status-pill:focus-visible {
+	border-radius: var(--radius-s, 4px);
+	outline: 2px solid var(--interactive-accent, currentColor);
+	outline-offset: 2px;
+}
+
+.lipi-mobile-controls {
+	box-sizing: border-box;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.45rem 0.65rem;
+	border-block-end: 1px solid var(--background-modifier-border, #767676);
+	background: var(--background-primary, #fff);
+	color: var(--text-normal, #161616);
+	font: var(--font-ui-small, 0.875rem / 1.35 sans-serif);
+}
+
+.lipi-mobile-status {
+	flex: 1 1 100%;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.lipi-mobile-toggle,
+.lipi-mobile-chooser {
+	box-sizing: border-box;
+	min-height: 44px;
+	max-width: 100%;
+	padding: 0.45rem 0.75rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-s, 4px);
+	background: var(--background-secondary, #f4f4f4);
+	color: var(--text-normal, #161616);
+	font: inherit;
+}
+
+.lipi-mobile-toggle {
+	font-weight: 600;
+}
+
+.lipi-mobile-chooser-label {
+	font-weight: 600;
+}
+
+.lipi-onboarding-copy,
+.lipi-hotkey-guidance {
+	max-width: 65ch;
+	color: var(--text-muted, #555);
+}
+
+.lipi-practice {
+	margin-block: 1.5rem;
+	padding: 1rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-m, 8px);
+	background: var(--background-secondary, #f4f4f4);
+}
+
+.lipi-practice > label {
+	display: block;
+	margin-block: 0.75rem 0.3rem;
+	font-weight: 600;
+}
+
+.lipi-practice-language,
+.lipi-practice-input {
+	box-sizing: border-box;
+	width: min(100%, 28rem);
+	min-height: 44px;
+	padding: 0.5rem 0.65rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-s, 4px);
+	background: var(--background-primary, #fff);
+	color: var(--text-normal, #161616);
+	font: var(--font-ui-medium, 1rem / 1.35 sans-serif);
+}
+
+.lipi-practice-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-block: 0.75rem;
+}
+
+.lipi-practice-choice,
+.lipi-practice-keep {
+	min-height: 44px;
+	padding: 0.45rem 0.75rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-s, 4px);
+	background: var(--background-primary, #fff);
+	color: var(--text-normal, #161616);
+	font: var(--font-ui-medium, 1rem / 1.35 sans-serif);
+	touch-action: manipulation;
+}
+
+.lipi-practice-preview {
+	margin-block-start: 0.75rem;
+	padding-block-start: 0.65rem;
+	border-block-start: 1px solid var(--background-modifier-border, #767676);
+}
+
+.lipi-mobile-toggle:focus-visible,
+.lipi-mobile-chooser:focus-visible,
+.lipi-practice-choice:focus-visible,
+.lipi-practice-keep:focus-visible {
+	outline: 2px solid var(--interactive-accent, currentColor);
+	outline-offset: 2px;
+}
+
 @media (forced-colors: active) {
 	.cm-tooltip.lipi-candidate-tooltip {
 		border: 1px solid CanvasText !important;
@@ -122,6 +239,31 @@
 	.lipi-candidate-raw,
 	.lipi-candidate-number {
 		color: inherit;
+	}
+
+	.lipi-mobile-controls,
+	.lipi-practice {
+		border-color: CanvasText;
+		background: Canvas;
+		color: CanvasText;
+	}
+
+	.lipi-mobile-toggle,
+	.lipi-mobile-chooser,
+	.lipi-practice-language,
+	.lipi-practice-input,
+	.lipi-practice-choice,
+	.lipi-practice-keep {
+		border-color: CanvasText;
+		background: Canvas;
+		color: CanvasText;
+	}
+
+	.lipi-mobile-toggle:focus-visible,
+	.lipi-mobile-chooser:focus-visible,
+	.lipi-practice-choice:focus-visible,
+	.lipi-practice-keep:focus-visible {
+		outline-color: Highlight;
 	}
 }
 

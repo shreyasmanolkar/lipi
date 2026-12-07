@@ -2,7 +2,7 @@
 
 Lipi is a proposed offline-first phonetic typing plugin for [Obsidian](https://obsidian.md). It is intended to let people write in an Indic language using familiar Latin spellings, choose a native-script candidate, and keep Markdown syntax and English text intact.
 
-> **Project status: development scaffold.** The plugin registers an English-default extension per Markdown editor and lets Obsidian handle typing. The features below are roadmap goals.
+> **Project status: active development.** The build includes pane-scoped input sessions, a local candidate/commit pipeline, recovery controls, settings onboarding, desktop commands/status UI and mobile editor controls. Bundled language data, installed Obsidian, physical-device and release-matrix evidence is still pending; see the implementation checklist before treating any platform or language as release-supported.
 
 ## What Lipi is planned to do
 
@@ -12,7 +12,7 @@ Lipi is a proposed offline-first phonetic typing plugin for [Obsidian](https://o
 - Work offline from first use, without requiring an account or sending typing to a service.
 - Leave protected Markdown, code, links, identifiers, and native IME composition to the editor unchanged.
 
-The proposed first release covers separate Hindi and Marathi profiles, Tamil, and Bengali. Later plans cover additional language packs and advanced mobile features. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision. These are roadmap goals, not current capabilities.
+The proposed first release covers separate Hindi and Marathi profiles, Tamil, and Bengali. Language data and native review gates remain open for advertised-quality claims. Mobile controls are implemented while physical keyboard and IME checks remain open. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision.
 
 ## Project plans
 
@@ -47,7 +47,7 @@ cp main.js manifest.json /tmp/lipi-synthetic-vault/.obsidian/plugins/phonetic-ty
 
 Open `/tmp/lipi-synthetic-vault` in Obsidian, enable **Phonetic Typing**, and use `Plugin smoke.md` in Source and Live Preview. Type, use Undo/Redo, open a split, disable the plugin, continue editing, and re-enable it. Normal editor input and history must keep working in every state. Repeat after restarting Obsidian if verifying unload behavior.
 
-The candidate desktop minimum is `1.8.7`; it remains provisional until the L06 compatibility review is complete. The manifest is desktop-only while physical mobile input/composition checks remain open. `versions.json` maps plugin version `0.0.1` to that minimum, following Obsidian's version fallback format.
+The candidate minimum is `1.8.7`; it remains provisional until the L06 compatibility review is complete. The manifest permits mobile installation so the L21 controls can be exercised there; physical mobile input/composition checks remain open under L03/L24. `versions.json` maps plugin version `0.0.1` to that minimum, following Obsidian's version fallback format.
 
 CI runs the same typecheck, unit, CM6 integration, and build/audit commands after `pnpm install --frozen-lockfile`.
 

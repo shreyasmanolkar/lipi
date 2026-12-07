@@ -1,2 +1,2 @@
-export { apiVersion, editorInfoField, MarkdownView, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+export { apiVersion, editorInfoField, MarkdownView, Menu, Notice, Platform, Plugin, PluginSettingTab, Setting } from "obsidian";
 export type { App } from "obsidian";
