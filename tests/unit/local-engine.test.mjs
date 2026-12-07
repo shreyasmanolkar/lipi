@@ -205,6 +205,34 @@ test('expansion budget stops large ambiguous lookups and reports exhaustion', ()
   assert.equal(result.candidates.length, LOCAL_ENGINE_LIMITS.nativeCandidates);
 });
 
+test('repeated fuzzy budget overruns retain exact lookup and phonetic rules', () => {
+  const entries = Array.from({ length: 900 }, (_, index) => entry(`entry-${index}`, `क${indicCode(index)}`, [alias('shared')]));
+  const engine = createLocalEngine([buildPack({
+    entries,
+    rules: [{ id: 'sharee-rule', kind: 'roman-map', from: 'sharee', to: 'श्री', priority: 1 }],
+  })]);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal(engine.suggestDetailed(token('sharee')).budgetExhausted, true);
+  }
+  const degraded = engine.suggestDetailed(token('sharee'));
+  assert.equal(degraded.budgetExhausted, false);
+  assert.equal(degraded.candidates.some((candidate) => candidate.text === 'श्री' && candidate.source === 'rules'), true);
+});
+
+test('degraded exact lookup reserves bounded work for phonetic rules', () => {
+  const entries = Array.from({ length: 300 }, (_, index) => entry(`entry-${index}`, `क${indicCode(index)}`, [alias('namaste')]));
+  const engine = createLocalEngine([buildPack({
+    entries,
+    rules: [{ id: 'namaste-rule', kind: 'roman-map', from: 'namaste', to: 'श्री', priority: 1 }],
+  })]);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal(engine.suggestDetailed(token('namaste')).budgetExhausted, true);
+  }
+  const degraded = engine.suggestDetailed(token('namaste'));
+  assert.equal(degraded.candidates.length, LOCAL_ENGINE_LIMITS.nativeCandidates);
+  assert.equal(degraded.ruleCandidates, 1);
+});
+
 test('token bound counts Unicode code points and keeps overlong or non-ASCII input literal', () => {
   const engine = createLocalEngine([buildPack()]);
   const overlong = `${'a'.repeat(64)}😀`;

@@ -5,6 +5,7 @@ import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { history, redo, undo } from "@codemirror/commands";
 import { showTooltip } from "../../editor/cm-view.ts";
 import { InputOwnership } from "../../editor/input-handler.ts";
+import { createManagedLocalEngine } from "../../engine/pack-runtime.ts";
 import { markdownContextField } from "../../editor/context.ts";
 import {
   activeSessionToken,
@@ -19,9 +20,9 @@ const proseLanguage = StreamLanguage.define({
   },
 });
 
-function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "", foreignTooltip = false) {
+function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "", foreignTooltip = false, engine) {
   const mode = () => ({ enabled: true, language: "hi" });
-  const field = createSessionField(mode, mode, () => null);
+  const field = createSessionField(mode, mode, () => null, engine);
   const otherTooltip = { pos: 0, create: () => ({ dom: undefined }) };
   let state = EditorState.create({
     doc,
@@ -38,13 +39,13 @@ function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "
   const view = {
     get state() { return state; },
     composing: false,
-    dom: { contains: () => true },
+    dom: { contains: () => true, addEventListener() {}, removeEventListener() {} },
     scrollDOM: { classList: { contains: () => false } },
     dispatch(spec) {
       state = spec instanceof Transaction ? spec.state : state.update(spec).state;
     },
   };
-  const owner = new InputOwnership(view, field, false, undefined, hostApiVersion);
+  const owner = new InputOwnership(view, field, false, engine, hostApiVersion);
   return {
     state: () => state,
     view,
@@ -69,6 +70,47 @@ function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "
     destroy() { owner.destroy(); },
   };
 }
+
+test("typing during pack preparation remains exact Latin after the index becomes ready", () => {
+  const tasks = [];
+  const pack = {
+    schemaVersion: 1, id: "hi-warmup", language: "hi", packVersion: "test-1",
+    rankingPolicy: {
+      id: "hi-rank", version: "1", scoreScale: "0..1",
+      candidatePrecedence: ["exact-alias", "fuzzy-alias", "rules"],
+      tieBreak: ["score-desc", "candidate-nfc-lexical"], aliasNormalization: "ascii-lowercase",
+      priors: {
+        source: { override: 0.99, "exact-alias": 0.94, "fuzzy-alias": 0.72, rules: 0.55 },
+        commonnessBonus: 0.02, naturalnessBonus: 0.01, editDistancePenalty: 0.08,
+        review: { reviewers: [{ reviewerId: "synthetic", decision: "approve", reviewedAt: "2026-12-08T00:00:00Z" }] },
+      },
+      autoCommit: { confidenceMetric: "top1-score", targetPrecision: 0.95, threshold: null, calibrationSetId: null, approval: null },
+    },
+    entries: Array.from({ length: 3 }, (_, index) => ({
+      id: `entry-${index}`, native: `क${String.fromCharCode(0x0915 + index)}`, commonness: "common",
+      aliases: [{ text: index === 0 ? "namaste" : `word${String.fromCharCode(97 + index)}`, normalizedKey: index === 0 ? "namaste" : `word${String.fromCharCode(97 + index)}`, naturalness: "natural" }],
+    })),
+    rules: [],
+  };
+  const engine = createManagedLocalEngine([pack], undefined, {
+    schedule(callback) { tasks.push(callback); return callback; },
+    cancel() {},
+    itemsPerChunk: 1,
+  });
+  engine.setOwner({}, "hi");
+  const view = editor("", { anchor: 0 }, "", false, engine);
+  assert.equal(view.type("n"), false);
+  assert.equal(view.state().doc.toString(), "n");
+  assert.equal(activeSessionToken(view.state().field(view.field)), null);
+
+  while (tasks.length) tasks.shift()();
+  assert.equal(engine.status("hi").status, "ready");
+  assert.equal(view.type("a"), false);
+  assert.equal(view.state().doc.toString(), "na");
+  assert.equal(activeSessionToken(view.state().field(view.field)), null);
+  view.destroy();
+  engine.dispose();
+});
 
 test("only exact single ASCII input.type insertions acquire a fresh token", () => {
   const view = editor();
