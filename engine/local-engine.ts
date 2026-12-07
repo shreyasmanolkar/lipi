@@ -85,18 +85,30 @@ function normalizeAscii(value: string): string | null {
   return value.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
 }
 
+function normalizeAlias(value: string): string | null {
+  if ([...value].length > LOCAL_ENGINE_LIMITS.tokenCodePoints || !/^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(value)) return null;
+  return value.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+}
+
+function normalizeAliasPrefix(value: string): string | null {
+  if ([...value].length > LOCAL_ENGINE_LIMITS.tokenCodePoints || !/^[A-Za-z]+(?:['-][A-Za-z]*)*$/.test(value)) return null;
+  return value.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+}
+
 export function normalizeLookupKey(raw: string, pack: RuntimePack): string | null {
   if (pack.rankingPolicy.aliasNormalization !== 'ascii-lowercase') return null;
-  return normalizeAscii(raw);
+  return normalizeAlias(raw);
 }
 
 function makeIndexes(pack: RuntimePack): {
   exact: Map<string, AliasRef[]>;
+  aliasPrefixes: Set<string>;
   fuzzy: FuzzyNode;
   romanRules: RuleNode;
   orthographicRules: readonly RuntimeRule[];
 } {
   const exact = new Map<string, AliasRef[]>();
+  const aliasPrefixes = new Set<string>();
   const fuzzy = makeFuzzyNode();
   for (const entry of pack.entries) {
     for (const alias of entry.aliases) {
@@ -104,6 +116,9 @@ function makeIndexes(pack: RuntimePack): {
       const exactItems = exact.get(alias.normalizedKey) ?? [];
       exactItems.push(ref);
       exact.set(alias.normalizedKey, exactItems);
+      for (let end = 1; end <= alias.normalizedKey.length; end += 1) {
+        aliasPrefixes.add(alias.normalizedKey.slice(0, end));
+      }
       let node = fuzzy;
       for (const letter of alias.normalizedKey) {
         let child = node.children.get(letter);
@@ -138,7 +153,7 @@ function makeIndexes(pack: RuntimePack): {
     node.rules.push(rule);
   }
   orthographicRules.sort((left, right) => left.priority - right.priority || compareText(left.id, right.id));
-  return { exact, fuzzy, romanRules, orthographicRules };
+  return { exact, aliasPrefixes, fuzzy, romanRules, orthographicRules };
 }
 
 function compareAliasRef(left: AliasRef, right: AliasRef): number {
@@ -395,6 +410,16 @@ export function createLocalEngine(packs: PackRegistry | readonly unknown[] = [])
       const assessment = assessPackConfidence(registry.get(request.language)!, candidates);
       const top = candidates[0];
       return Boolean(assessment.canAutoCommit && top && top.id === candidate.id && top.text === candidate.text && top.source === candidate.source && top.score === candidate.score);
+    },
+    canContinueToken(language: LanguageId, raw: string): boolean {
+      const pack = registry.get(language);
+      const index = indexes.get(language);
+      if (!pack || !index) return false;
+      const key = normalizeAliasPrefix(raw);
+      if (!key) return false;
+      // Ordinary ASCII letters remain collectable without a pack match. Once a separator
+      // appears, the complete prefix must be declared by a reviewed pack alias.
+      return !/['-]/.test(key) || index.aliasPrefixes.has(key);
     },
     literalFallback,
   });

@@ -21,6 +21,7 @@ const MARK = /\p{Mark}/u;
 const LETTER = /\p{Letter}/u;
 const MAX_PACK_TEXT_CODE_POINTS = 256;
 const MAX_RULE_TEXT_CODE_POINTS = 64;
+const ALIAS_PATTERN = /^[A-Za-z]+(?:['-][A-Za-z]+)*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -174,7 +175,7 @@ function parsePack(input: unknown): RuntimePack {
     if (!Array.isArray(entryValue.aliases) || entryValue.aliases.length === 0) throw new Error(`pack ${input.id} entry ${entryIndex} aliases are malformed`);
     const aliasKeys = new Set<string>();
     const aliases: RuntimeAlias[] = entryValue.aliases.map((aliasValue, aliasIndex) => {
-      if (!isRecord(aliasValue) || !isString(aliasValue.text) || !/^[A-Za-z]{1,64}$/.test(aliasValue.text) || aliasValue.normalizedKey !== aliasValue.text.toLowerCase() || (aliasValue.naturalness !== 'natural' && aliasValue.naturalness !== 'acceptable')) {
+      if (!isRecord(aliasValue) || !isString(aliasValue.text) || [...aliasValue.text].length > 64 || !ALIAS_PATTERN.test(aliasValue.text) || aliasValue.normalizedKey !== aliasValue.text.toLowerCase() || (aliasValue.naturalness !== 'natural' && aliasValue.naturalness !== 'acceptable')) {
         throw new Error(`pack ${input.id} entry ${entryIndex} alias ${aliasIndex} is malformed`);
       }
       if (aliasKeys.has(aliasValue.normalizedKey)) throw new Error(`pack ${input.id} has duplicate aliases in one entry`);

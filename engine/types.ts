@@ -95,5 +95,7 @@ export interface LocalEngine {
   suggestDetailed(request: TokenRequest): CandidateGeneration;
   assessConfidence(language: LanguageId, candidates: readonly Candidate[]): ConfidenceAssessment;
   canAutoCommit(request: TokenRequest, candidate: Candidate): boolean;
+  /** True when raw is a prefix of a reviewed alias that contains an internal apostrophe or hyphen. */
+  canContinueToken(language: LanguageId, raw: string): boolean;
   literalFallback(raw: string): LiteralFallback;
 }
