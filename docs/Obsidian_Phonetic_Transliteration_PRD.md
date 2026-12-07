@@ -210,6 +210,7 @@ URL-prefix ambiguity is deliberate: do not auto-commit a token such as `https` o
 | Candidate navigation keys | On | Disable for completion/plugin conflicts |
 | Smart Backspace | On | Recovery command available regardless |
 | Context bypass rules | All on | Individual groups configurable |
+| Wikilink alias prose | Off | Allow conversion in visible aliases while keeping targets protected when link bypass is on |
 | Engine | Offline | Bundled engine provides previews and automatic commits in all releases |
 | Offline quality fallback | Keep Latin on low confidence | Never force uncertain conversion by default |
 | Custom dictionary/rules | Empty; Phase 2 | Exact overrides, aliases and validated mappings |
