@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { StreamLanguage } from "@codemirror/language";
 import { EditorState, StateEffect, Transaction } from "@codemirror/state";
-import { history, isolateHistory, redo, undo } from "@codemirror/commands";
+import { deleteCharBackward, history, isolateHistory, redo, undo } from "@codemirror/commands";
 import { markdownContextField } from "../../editor/context.ts";
 import { InputOwnership } from "../../editor/input-handler.ts";
-import { buildCommitTransaction, pluginOrigin } from "../../editor/commit-builder.ts";
+import { buildCommitTransaction, pluginOrigin, revertLastConversion } from "../../editor/commit-builder.ts";
 import { editorSettingsExtension } from "../../editor/editor-settings.ts";
 import {
   cancelSession,
   createSessionField,
+  keepLiteral,
+  keepNextLiteral,
   selectCandidate,
   sessionStamp,
 } from "../../editor/session-field.ts";
@@ -52,10 +54,10 @@ function makeEngine(options = {}) {
   return engine;
 }
 
-function editor({ doc = "", candidatePopup = true, engine = makeEngine() } = {}) {
+function editor({ doc = "", candidatePopup = true, smartBackspace = true, engine = makeEngine() } = {}) {
   const mode = () => ({ enabled: true, language: "hi" });
   const field = createSessionField(mode, mode, () => null, engine);
-  const settings = { ...createDefaultSettings(), candidatePopup };
+  const settings = { ...createDefaultSettings(), candidatePopup, smartBackspace };
   let state = EditorState.create({
     doc,
     selection: { anchor: doc.length },
@@ -93,6 +95,11 @@ function editor({ doc = "", candidatePopup = true, engine = makeEngine() } = {})
     owner,
     field,
     type,
+    backspace() {
+      const handled = owner.handleBackspace();
+      if (!handled) deleteCharBackward(view);
+      return handled;
+    },
     typeText(text) { for (const character of text) type(character); },
     stamp() { return sessionStamp(state.field(field)); },
     session() { return state.field(field); },
@@ -160,6 +167,10 @@ test("automatic confidence abstains while an explicit candidate commits independ
   chosen.typeText("namaste");
   chosen.view.dispatch({ effects: selectCandidate.of({ stamp: chosen.stamp(), id: "second" }) });
   assert.equal(chosen.type("!"), true);
+  assert.equal(chosen.state().doc.toString(), "नमस्कार!");
+  assert.equal(undo(chosen.view), true);
+  assert.equal(chosen.state().doc.toString(), "namaste");
+  assert.equal(redo(chosen.view), true);
   assert.equal(chosen.state().doc.toString(), "नमस्कार!");
 });
 
@@ -262,7 +273,165 @@ test("visible Tab commits only an explicit row; hidden Tab commits confident tex
   assert.equal(hiddenUncertain.state().doc.toString(), "namaste\t");
 });
 
+test("Keep-English preserves the current token and Literal-next applies to the next token", () => {
+  const current = editor();
+  current.typeText("namaste");
+  current.view.dispatch({ effects: keepLiteral.of(current.stamp()) });
+  assert.equal(current.session().phase, "Literal");
+  assert.equal(current.type(" "), false);
+  assert.equal(current.state().doc.toString(), "namaste ");
+
+  const escape = editor();
+  escape.typeText("namaste");
+  assert.equal(escape.owner.handleEscape(), true);
+  assert.equal(escape.state().doc.toString(), "namaste");
+  assert.equal(escape.session().phase, "Literal");
+  assert.equal(escape.type(" "), false);
+  assert.equal(escape.state().doc.toString(), "namaste ");
+
+  const next = editor();
+  next.view.dispatch({ effects: keepNextLiteral.of(null) });
+  next.typeText("namaste");
+  assert.equal(next.session().phase, "Literal");
+  assert.equal(next.type(" "), false);
+  assert.equal(next.state().doc.toString(), "namaste ");
+
+  const pending = editor();
+  pending.typeText("namaste");
+  pending.type(".");
+  pending.view.dispatch({ effects: keepNextLiteral.of(null) });
+  assert.equal(pending.session().literalNext, true);
+});
+
+test("Backspace edits a collected Latin token through the host grapheme command and refreshes candidates", () => {
+  const view = editor();
+  view.typeText("namaste");
+  assert.equal(view.backspace(), true);
+  assert.equal(view.state().doc.toString(), "namast");
+  assert.equal(view.session().phase, "Collecting");
+  assert.equal(view.session().token.raw, "namast");
+  assert.deepEqual(view.session().candidates, []);
+  assert.equal(view.state().selection.main.head, 6);
+
+  assert.equal(view.type("e"), true);
+  assert.equal(view.session().token.raw, "namaste");
+  assert.deepEqual(view.session().candidates.map((candidate) => candidate.text), ["नमस्ते", "नमस्कार"]);
+});
+
+test("smart Backspace recovers exact Latin text as Literal with one undoable transaction", () => {
+  const view = editor();
+  view.typeText("namaste");
+  assert.equal(view.type(" "), true);
+  assert.deepEqual(view.session().recovery, {
+    raw: "namaste", converted: "नमस्ते", from: 0, to: 6, cursor: 7,
+  });
+
+  assert.equal(view.backspace(), false);
+  assert.equal(view.state().doc.toString(), "नमस्ते");
+  assert.deepEqual(view.session().recovery, {
+    raw: "namaste", converted: "नमस्ते", from: 0, to: 6, cursor: 6,
+  });
+  assert.equal(view.backspace(), true);
+  assert.equal(view.state().doc.toString(), "namaste");
+  assert.equal(view.state().selection.main.head, 7);
+  assert.equal(view.session().phase, "Literal");
+  assert.equal(view.session().token.raw, "namaste");
+
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते");
+  assert.equal(view.session().recovery, null);
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते ");
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "namaste");
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते ");
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते");
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "namaste");
+});
+
+test("explicit Revert preserves the delimiter and keeps the restored spelling literal", () => {
+  const view = editor();
+  view.typeText("namaste");
+  view.type(" ");
+  assert.equal(revertLastConversion(view.view, view.field), true);
+  assert.equal(view.state().doc.toString(), "namaste ");
+  assert.equal(view.state().selection.main.head, 7);
+  assert.equal(view.session().phase, "Literal");
+  assert.equal(view.type(" "), false);
+  assert.equal(view.state().doc.toString(), "namaste  ");
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "namaste ");
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते ");
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "namaste ");
+  assert.equal(view.session().recovery, null);
+});
+
+test("Enter recovery, stale recovery and disabled smart Backspace preserve the host undo and deletion paths", () => {
+  const entered = editor();
+  entered.typeText("namaste");
+  assert.equal(entered.owner.handleEnter(), true);
+  assert.equal(entered.backspace(), true);
+  assert.equal(entered.state().doc.toString(), "namaste");
+  assert.equal(entered.session().phase, "Literal");
+  assert.equal(undo(entered.view), true);
+  assert.equal(entered.state().doc.toString(), "नमस्ते");
+  assert.equal(redo(entered.view), true);
+  assert.equal(entered.state().doc.toString(), "namaste");
+
+  const moved = editor();
+  moved.typeText("namaste");
+  moved.type(" ");
+  moved.view.dispatch({ selection: { anchor: 0 } });
+  assert.equal(moved.session().recovery, null);
+  assert.equal(moved.owner.handleBackspace(), false);
+  moved.view.dispatch({ selection: { anchor: moved.state().doc.length } });
+  const beforeMovedHostDelete = moved.state().doc.toString();
+  assert.equal(moved.owner.handleBackspace(), false);
+  assert.equal(deleteCharBackward(moved.view), true);
+  assert.notEqual(moved.state().doc.toString(), beforeMovedHostDelete);
+
+  const disabled = editor({ smartBackspace: false });
+  disabled.typeText("namaste");
+  disabled.type(" ");
+  assert.equal(disabled.backspace(), false);
+  assert.equal(disabled.state().doc.toString(), "नमस्ते");
+  assert.equal(disabled.owner.handleBackspace(), false);
+  const beforeDisabledHostDelete = disabled.state().doc.toString();
+  assert.equal(deleteCharBackward(disabled.view), true);
+  assert.notEqual(disabled.state().doc.toString(), beforeDisabledHostDelete);
+
+  const grapheme = editor({ doc: "😀" });
+  assert.equal(grapheme.owner.handleBackspace(), false);
+  assert.equal(deleteCharBackward(grapheme.view), true);
+  assert.equal(grapheme.state().doc.toString(), "");
+});
+
+test("each later conversion replaces the editor's single recovery record", () => {
+  const view = editor();
+  view.typeText("namaste");
+  view.type(" ");
+  assert.equal(view.session().recovery.raw, "namaste");
+  view.typeText("namaste");
+  view.type(" ");
+  assert.deepEqual(view.session().recovery, {
+    raw: "namaste", converted: "नमस्ते", from: 7, to: 13, cursor: 14,
+  });
+});
+
 test("provisional period resolves only on a boundary, explicit choice, movement, blur or following letter", () => {
+  const backspaced = editor();
+  backspaced.typeText("namaste");
+  backspaced.type(".");
+  assert.equal(backspaced.backspace(), true);
+  assert.equal(backspaced.state().doc.toString(), "namaste");
+  assert.equal(backspaced.session().phase, "Collecting");
+  assert.equal(backspaced.session().token.raw, "namaste");
+
   const explicit = editor({ engine: makeEngine({ confident: [] }) });
   explicit.typeText("namaste");
   assert.equal(explicit.type("."), true);

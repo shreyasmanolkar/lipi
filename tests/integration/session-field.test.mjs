@@ -3,11 +3,11 @@ import test from "node:test";
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { history, redo, undo } from "@codemirror/commands";
 import {
-  createSessionField, keepLiteral, keepNextLiteral, pauseSession, recordConversion,
+  cancelSession, createSessionField, keepLiteral, keepNextLiteral, pauseSession, recordConversion,
   selectCandidate, sessionInput, sessionStamp, setEditorMode, tokenLength,
 } from "../../editor/session-field.ts";
 
-function editor(doc = "") {
+function editor(doc = "", fileOf = () => null) {
   const mode = () => ({ enabled: true, language: "hi" });
   const engine = {
     suggest: () => [{ id: "candidate-1", text: "राम", source: "lexicon", score: 0.9 }],
@@ -17,7 +17,7 @@ function editor(doc = "") {
     canContinueToken: (_language, raw) => !/['-]/.test(raw),
     literalFallback: (text) => ({ kind: "latin", text }),
   };
-  const field = createSessionField(mode, mode, () => null, engine);
+  const field = createSessionField(mode, mode, fileOf, engine);
   let state = EditorState.create({
     doc,
     selection: { anchor: doc.length },
@@ -166,4 +166,32 @@ test("a stale candidate or partial replacement cannot publish a recovery record"
     record: { raw: "Ram", converted: "राम", from: 0, to: 3, cursor: 3 },
   }));
   assert.equal(view.session.recovery, null);
+});
+
+test("recovery expires on blur, file switch and overlapping edits", () => {
+  function convertedView(fileOf = () => null) {
+    const view = editor("", fileOf);
+    view.type("Ram");
+    const stamp = view.stamp;
+    view.edit(stamp.from, stamp.to, "राम ", stamp.from + 4, recordConversion.of({
+      stamp,
+      record: { raw: "Ram", converted: "राम", from: stamp.from, to: stamp.from + 3, cursor: stamp.from + 4 },
+    }));
+    assert.ok(view.session.recovery);
+    return view;
+  }
+
+  const blurred = convertedView();
+  blurred.dispatch({ effects: cancelSession.of(null) });
+  assert.equal(blurred.session.recovery, null);
+
+  let file = {};
+  const switched = convertedView(() => file);
+  file = {};
+  switched.dispatch({});
+  assert.equal(switched.session.recovery, null);
+
+  const overlapped = convertedView();
+  overlapped.dispatch({ changes: { from: 1, to: 2, insert: "्" }, selection: { anchor: 4 } });
+  assert.equal(overlapped.session.recovery, null);
 });
