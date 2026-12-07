@@ -98,3 +98,14 @@ test("settings validation rejects unknown fields, duplicate languages, and an un
     undefined,
   );
 });
+
+test("stored version-one settings without the alias preference retain safe defaults", () => {
+  const { wikiAliasProse, ...oldSettings } = createDefaultSettings();
+  assert.equal(wikiAliasProse, false);
+  const loaded = loadSettingsData({ schemaVersion: 1, settings: oldSettings });
+  assert.equal(loaded.source, "current");
+  assert.equal(loaded.settings.wikiAliasProse, false);
+  assert.equal(validateSettings({ ...loaded.settings, wikiAliasProse: "yes" }), undefined);
+  assert.equal(loadSettingsData(serializeSettingsData({ ...loaded.settings, wikiAliasProse: true }))
+    .settings.wikiAliasProse, true);
+});

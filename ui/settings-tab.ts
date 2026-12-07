@@ -128,6 +128,14 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
     }
 
     new Setting(containerEl)
+      .setName("Convert wikilink aliases")
+      .setDesc("Allow transliteration in display aliases while keeping wikilink and embed targets unchanged.")
+      .addToggle((toggle) => {
+        toggle.setValue(settings.wikiAliasProse);
+        toggle.onChange((value) => update((current) => ({ ...current, wikiAliasProse: value })));
+      });
+
+    new Setting(containerEl)
       .setName("Candidate popup")
       .setDesc("Show local candidate choices while typing.")
       .addToggle((toggle) => {
