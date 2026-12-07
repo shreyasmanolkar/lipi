@@ -25,6 +25,14 @@ The ranking policy must name its version, source order, and numeric priors. Cand
 
 The compiler canonicalizes ordering, emits minified UTF-8 `pack.json`, a SHA-256 manifest with counts and per-source notices, and `NOTICE.txt`. It omits build timestamps. Recompiling the same cleared input yields identical bytes. It rejects duplicate IDs/keys, dangling provenance, invalid Unicode, unresolved ambiguity, unreviewed rules, malformed scores, and unknown fields.
 
+## Release packaging
+
+Stage each cleared compiled release pack and its generated notice at `languages/<language>/pack.json` and `languages/<language>/NOTICE.txt` (`hi`, `mr`, `ta`, `bn`). The standard build embeds both into `main.js`; Obsidian installations need no sidecar pack files and the runtime makes no fetches. The build audit reports bundled language IDs and input asset bytes, rejects a pack whose declared language does not match its directory, requires the corresponding notice, and enforces the PRD's 8 MiB unpacked `main.js` target. Keep generated readiness reports, source archives and private review ledgers out of the installation bundle.
+
+The runtime validates a pack when its language becomes active, then builds its lookup structures in scheduled chunks. A pane remains Latin-only during preparation. Leaving a language, destroying its last owning view or unloading the plugin invalidates unfinished work; a failed pack remains disabled until a user retries it in settings. The settings view shows preparation and failure state, exposes retry, and displays embedded attribution notices.
+
+This repository currently contains no cleared release pack artifacts. The bundle path and runtime lifecycle are implemented, but the build will report each absent pack as Latin-only until its data review gate is complete.
+
 ```sh
 node scripts/packs/compile.mjs --input pack-source.json --out /tmp/lipi-pack
 ```
