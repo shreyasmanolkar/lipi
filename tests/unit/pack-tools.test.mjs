@@ -13,6 +13,7 @@ import {
   freezeValidationManifest,
   predictionPackMetadata,
   reportL17PackReadiness,
+  reportL18PackReadiness,
   reportL13PackReadiness,
 } from '../../scripts/packs/lib.mjs';
 
@@ -180,6 +181,46 @@ function buildTamilFixtures(reviewers, review) {
     fixtures: [
       { id: 'ta-unicode-synthetic', kind: 'unicode-spelling', input: 'தமிழ்', expected: 'தமிழ்', provenance: sourceRef('ta-unicode-fixture'), review: structuredClone(review) },
       { id: 'ta-punctuation-synthetic', kind: 'punctuation', input: 'vanakkam,', expected: 'வணக்கம்,', provenance: sourceRef('ta-punctuation-fixture'), review: structuredClone(review) },
+    ],
+  };
+}
+
+function buildL18ReadyPack() {
+  const pack = buildPack();
+  const reviewers = [
+    { id: 'bn-reviewer-a', proficiency: 'proficient', languages: ['bn'] },
+    { id: 'bn-reviewer-b', proficiency: 'proficient', languages: ['bn'] },
+  ];
+  const review = { reviewers: reviewers.map((item) => ({ reviewerId: item.id, decision: 'approve', reviewedAt: '2026-12-07T00:00:00Z' })) };
+  pack.id = 'bn-synthetic-review-ready';
+  pack.language = 'bn';
+  pack.reviewers = reviewers;
+  pack.rankingPolicy.priors.review = structuredClone(review);
+  pack.entries = [{
+    id: 'bn-synthetic-word',
+    native: 'বন্ধু',
+    commonness: 'common',
+    provenance: sourceRef('bn-word'),
+    review: structuredClone(review),
+    aliases: [
+      { text: 'bondhu', normalizedKey: 'bondhu', naturalness: 'natural', variantType: 'conjunct', ambiguity: 'unambiguous', provenance: sourceRef('bn-conjunct-alias'), review: structuredClone(review) },
+      { text: 'baandhu', normalizedKey: 'baandhu', naturalness: 'natural', variantType: 'vowel-spelling', ambiguity: 'unambiguous', provenance: sourceRef('bn-vowel-alias'), review: structuredClone(review) },
+    ],
+  }];
+  return { pack, reviewers, review };
+}
+
+function buildBengaliFixtures(reviewers, review) {
+  return {
+    schemaVersion: 1,
+    id: 'bn-synthetic-orthography-fixtures',
+    language: 'bn',
+    sources: [source],
+    reviewers,
+    fixtures: [
+      { id: 'bn-unicode-synthetic', kind: 'unicode-spelling', input: 'বন্ধু', expected: 'বন্ধু', provenance: sourceRef('bn-unicode-fixture'), review: structuredClone(review) },
+      { id: 'bn-punctuation-synthetic', kind: 'punctuation', input: 'nomoshkar।', expected: 'নমস্কার।', provenance: sourceRef('bn-punctuation-fixture'), review: structuredClone(review) },
+      { id: 'bn-literal-name-synthetic', kind: 'literal-name', input: 'Rabindranath Tagore', expected: 'Rabindranath Tagore', provenance: sourceRef('bn-literal-name-fixture'), review: structuredClone(review) },
     ],
   };
 }
@@ -508,6 +549,50 @@ test('L17 readiness requires Tamil variant coverage, lexical ambiguity and revie
   assert.match(blocked.failures.join(' '), /lexicalConsonantAmbiguity/);
 
   const l13Blocked = reportL17PackReadiness(pack, buildTamilFixtures(reviewers, review), { schemaVersion: 1, ready: false }, { minimumCommonForms: 1 });
+  assert.equal(l13Blocked.ready, false);
+  assert.match(l13Blocked.failures.join(' '), /L13 Hindi\/Marathi readiness prerequisite/);
+});
+
+test('L18 readiness requires Bengali vowel variants, conjuncts and reviewed spelling, punctuation and name fixtures', () => {
+  const { pack, reviewers, review } = buildL18ReadyPack();
+  const l13Readiness = {
+    schemaVersion: 1,
+    ready: true,
+    packs: { hi: { ready: true }, mr: { ready: true } },
+    separatePackIdentities: { passed: true },
+    separateRankingPolicies: { passed: true },
+  };
+  const fixtures = buildBengaliFixtures(reviewers, review);
+  const report = reportL18PackReadiness(pack, fixtures, l13Readiness, { minimumCommonForms: 1 });
+  assert.equal(report.ready, true, report.failures.join('; '));
+  assert.equal(report.coverage.vowelSpellingAliases.actual, 1);
+  assert.equal(report.coverage.conjunctAliases.actual, 1);
+  assert.equal(report.coverage.bengaliConjunctForms.actual, 1);
+  assert.deepEqual(report.coverage.reviewedOrthographyFixtures, {
+    id: 'bn-synthetic-orthography-fixtures',
+    unicodeSpelling: 1,
+    punctuation: 1,
+    literalName: 1,
+    requiredEach: 1,
+    passed: true,
+  });
+
+  const changedName = buildBengaliFixtures(reviewers, review);
+  changedName.fixtures[2].expected = 'রবীন্দ্রনাথ ঠাকুর';
+  assert.throws(() => reportL18PackReadiness(pack, changedName, l13Readiness, { minimumCommonForms: 1 }), /preserve the Roman name exactly/);
+
+  const punctuationWithoutDanda = buildBengaliFixtures(reviewers, review);
+  punctuationWithoutDanda.fixtures[1].input = 'nomoshkar,';
+  punctuationWithoutDanda.fixtures[1].expected = 'নমস্কার,';
+  assert.throws(() => reportL18PackReadiness(pack, punctuationWithoutDanda, l13Readiness, { minimumCommonForms: 1 }), /Bengali danda punctuation/);
+
+  const missingVowelVariant = structuredClone(pack);
+  missingVowelVariant.entries[0].aliases[1].variantType = 'other';
+  const blocked = reportL18PackReadiness(missingVowelVariant, fixtures, l13Readiness, { minimumCommonForms: 1 });
+  assert.equal(blocked.ready, false);
+  assert.match(blocked.failures.join(' '), /vowelSpellingAliases/);
+
+  const l13Blocked = reportL18PackReadiness(pack, fixtures, { schemaVersion: 1, ready: false }, { minimumCommonForms: 1 });
   assert.equal(l13Blocked.ready, false);
   assert.match(l13Blocked.failures.join(' '), /L13 Hindi\/Marathi readiness prerequisite/);
 });

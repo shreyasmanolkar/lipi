@@ -11,6 +11,7 @@ const SCRIPT_PATTERNS = {
   ta: /\p{Script_Extensions=Tamil}/u,
   bn: /\p{Script_Extensions=Bengali}/u,
 };
+const VIRAMA_BY_LANGUAGE = { hi: '\u094d', mr: '\u094d', ta: '\u0bcd', bn: '\u09cd' };
 
 export function fail(message) {
   throw new Error(message);
@@ -287,7 +288,7 @@ function validatePack(input) {
       if (alias.normalizedKey !== key) fail(`alias ${text} normalizedKey must be ${key}`);
       if (!['natural', 'acceptable'].includes(alias.naturalness)) fail(`alias ${text} needs a reviewed naturalness decision`);
       if (alias.attestationCount !== undefined) integer(alias.attestationCount, `alias ${text}.attestationCount`, 1);
-      if (alias.variantType !== undefined && !['vowel-length', 'aspiration', 'nasalization', 'conjunct', 'gemination', 'consonant-distinction', 'nukta', 'other'].includes(alias.variantType)) {
+      if (alias.variantType !== undefined && !['vowel-length', 'vowel-spelling', 'aspiration', 'nasalization', 'conjunct', 'gemination', 'consonant-distinction', 'nukta', 'other'].includes(alias.variantType)) {
         fail(`alias ${text}.variantType is unsupported`);
       }
       if (!['unambiguous', 'ambiguous'].includes(alias.ambiguity)) fail(`alias ${text} has invalid ambiguity state`);
@@ -408,7 +409,7 @@ export function compilePack(input) {
   }));
   const aliasCount = pack.entries.reduce((sum, entry) => sum + entry.aliases.length, 0);
   const variantAliases = Object.fromEntries(
-    ['consonant-distinction', 'vowel-length', 'nasalization', 'conjunct', 'nukta', 'gemination', 'aspiration'].map((type) => [
+    ['consonant-distinction', 'vowel-length', 'vowel-spelling', 'nasalization', 'conjunct', 'nukta', 'gemination', 'aspiration'].map((type) => [
       type,
       pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.variantType === type).length, 0),
     ]),
@@ -434,7 +435,7 @@ export function compilePack(input) {
       variantAliases,
       nuktaForms: pack.entries.filter((entry) => entry.native.normalize('NFD').includes('\u093c')).length,
       nasalizationForms: pack.entries.filter((entry) => /[\u0901\u0902]/u.test(entry.native.normalize('NFD'))).length,
-      conjunctForms: pack.entries.filter((entry) => entry.native.includes('\u094d')).length,
+      conjunctForms: pack.entries.filter((entry) => entry.native.includes(VIRAMA_BY_LANGUAGE[pack.language])).length,
       marathiLlaForms: pack.language === 'mr' ? pack.entries.filter((entry) => entry.native.includes('ळ')).length : 0,
       rules: pack.rules.length,
       reviewers: pack.reviewers.length,
@@ -609,6 +610,115 @@ export function reportL17PackReadiness(packInput, fixturesInput, l13Readiness, {
       if (!check.passed) failures.push('L13 Hindi/Marathi readiness prerequisite is not complete');
     } else if (key === 'reviewedOrthographyFixtures') {
       if (!check.passed) failures.push('missing reviewed Tamil Unicode spelling or punctuation fixtures');
+    } else if (!check.passed) failures.push(`${key} has ${check.actual}; requires ${check.required}`);
+  }
+  return {
+    schemaVersion: 1,
+    language: pack.language,
+    packId: pack.id,
+    packVersion: pack.packVersion,
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    counts,
+    coverage,
+    ready: failures.length === 0,
+    failures,
+  };
+}
+
+function validateBengaliOrthographyFixtures(input) {
+  const fixtures = record(input, 'Bengali orthography fixtures');
+  exactKeys(fixtures, ['schemaVersion', 'id', 'language', 'sources', 'reviewers', 'fixtures'], 'Bengali orthography fixtures');
+  if (fixtures.schemaVersion !== 1) fail('Bengali orthography fixtures.schemaVersion must be 1');
+  string(fixtures.id, 'Bengali orthography fixtures.id');
+  if (fixtures.language !== 'bn') fail('Bengali orthography fixtures.language must be bn');
+  const sourceIds = validateSources(fixtures.sources, 'Bengali orthography fixtures.sources');
+  const reviewerById = validateReviewers(fixtures.reviewers, 'bn', 'Bengali orthography fixtures.reviewers');
+  const items = array(fixtures.fixtures, 'Bengali orthography fixtures.fixtures', { min: 1 });
+  uniqueBy(items, (item) => item.id, 'Bengali orthography fixtures.fixtures');
+
+  const punctuation = (value) => [...value].filter((character) => /\p{P}/u.test(character)).join('');
+  const counts = { unicodeSpelling: 0, punctuation: 0, literalName: 0 };
+  for (const [index, itemValue] of items.entries()) {
+    const item = record(itemValue, `Bengali orthography fixtures.fixtures[${index}]`);
+    exactKeys(item, ['id', 'kind', 'input', 'expected', 'provenance', 'review'], `Bengali orthography fixtures.fixtures[${index}]`);
+    string(item.id, `Bengali orthography fixtures.fixtures[${index}].id`);
+    const inputText = string(item.input, `Bengali orthography fixtures.fixtures[${index}].input`);
+    const expected = string(item.expected, `Bengali orthography fixtures.fixtures[${index}].expected`);
+    validateProvenanceRefs(item.provenance, sourceIds, `Bengali orthography fixtures.fixtures[${index}].provenance`);
+    validateReview(item.review, reviewerById, `Bengali orthography fixtures.fixtures[${index}].review`);
+    const approvals = item.review.reviewers.filter((decision) => decision.decision === 'approve').length;
+    if (approvals < 2) fail(`Bengali orthography fixture ${item.id} needs approval from two proficient reviewers`);
+
+    if (item.kind === 'unicode-spelling') {
+      normalizedNative(expected, `Bengali orthography fixture ${item.id}.expected`, 'bn');
+      normalizedNative(inputText.normalize('NFC'), `Bengali orthography fixture ${item.id}.input`, 'bn');
+      if (inputText.normalize('NFC') !== expected) fail(`Bengali orthography fixture ${item.id} input and expected must be canonically equivalent`);
+      counts.unicodeSpelling += 1;
+    } else if (item.kind === 'punctuation') {
+      if (!/[A-Za-z]/.test(inputText)) fail(`Bengali punctuation fixture ${item.id}.input must include a Roman token`);
+      const bengaliText = [...expected].filter((character) => /\p{Script_Extensions=Bengali}/u.test(character) || /\p{M}/u.test(character)).join('');
+      normalizedNative(bengaliText, `Bengali punctuation fixture ${item.id}.expected`, 'bn');
+      for (const character of expected) {
+        if (!/\p{Script_Extensions=Bengali}/u.test(character) && !/\p{M}/u.test(character) && !/\p{P}/u.test(character) && !/\s/u.test(character) && !/[\u200c\u200d]/u.test(character)) {
+          fail(`Bengali punctuation fixture ${item.id}.expected contains non-Bengali text`);
+        }
+      }
+      const inputPunctuation = punctuation(inputText);
+      if (!/[\u0964\u0965]/u.test(inputPunctuation) || punctuation(expected) !== inputPunctuation) {
+        fail(`Bengali punctuation fixture ${item.id} must preserve its Bengali danda punctuation sequence exactly`);
+      }
+      counts.punctuation += 1;
+    } else if (item.kind === 'literal-name') {
+      if (!/^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/.test(inputText)) fail(`Bengali literal-name fixture ${item.id}.input must be a Roman name`);
+      if (expected !== inputText) fail(`Bengali literal-name fixture ${item.id} must preserve the Roman name exactly`);
+      counts.literalName += 1;
+    } else {
+      fail(`Bengali orthography fixture ${item.id}.kind must be unicode-spelling, punctuation, or literal-name`);
+    }
+  }
+  if (!counts.unicodeSpelling) fail('Bengali orthography fixtures need at least one unicode-spelling fixture');
+  if (!counts.punctuation) fail('Bengali orthography fixtures need at least one Bengali punctuation fixture');
+  if (!counts.literalName) fail('Bengali orthography fixtures need at least one literal-name preservation fixture');
+  if (reviewerById.size < 2) fail('Bengali orthography fixtures need two proficient reviewers');
+  return { id: fixtures.id, counts, reviewers: reviewerById.size, fixtureCount: items.length };
+}
+
+export function reportL18PackReadiness(packInput, fixturesInput, l13Readiness, { minimumCommonForms = 5000 } = {}) {
+  integer(minimumCommonForms, 'minimumCommonForms', 1);
+  const compiled = compilePack(packInput);
+  const { pack, manifest } = compiled;
+  if (pack.language !== 'bn') fail(`L18 readiness supports Bengali only, not ${pack.language}`);
+  const fixtures = validateBengaliOrthographyFixtures(fixturesInput);
+  const counts = manifest.counts;
+  const l13Passed = l13Readiness?.schemaVersion === 1
+    && l13Readiness.ready === true
+    && l13Readiness.packs?.hi?.ready === true
+    && l13Readiness.packs?.mr?.ready === true
+    && l13Readiness.separatePackIdentities?.passed === true
+    && l13Readiness.separateRankingPolicies?.passed === true;
+  const coverage = {
+    l13Prerequisite: { required: 'passed Hindi and Marathi readiness report', passed: l13Passed },
+    minimumReviewedCommonForms: { required: minimumCommonForms, actual: counts.commonForms, passed: counts.commonForms >= minimumCommonForms },
+    proficientReviewers: { required: 2, actual: pack.reviewers.length, reviewerIds: pack.reviewers.map((item) => item.id), passed: pack.reviewers.length >= 2 },
+    naturalRomanVariation: { required: 1, actual: counts.entriesWithNaturalRomanVariants, passed: counts.entriesWithNaturalRomanVariants >= 1 },
+    vowelSpellingAliases: { required: 1, actual: counts.variantAliases['vowel-spelling'], passed: counts.variantAliases['vowel-spelling'] >= 1 },
+    conjunctAliases: { required: 1, actual: counts.variantAliases.conjunct, passed: counts.variantAliases.conjunct >= 1 },
+    bengaliConjunctForms: { required: 1, actual: counts.conjunctForms, passed: counts.conjunctForms >= 1 },
+    reviewedOrthographyFixtures: {
+      id: fixtures.id,
+      unicodeSpelling: fixtures.counts.unicodeSpelling,
+      punctuation: fixtures.counts.punctuation,
+      literalName: fixtures.counts.literalName,
+      requiredEach: 1,
+      passed: fixtures.counts.unicodeSpelling >= 1 && fixtures.counts.punctuation >= 1 && fixtures.counts.literalName >= 1,
+    },
+  };
+  const failures = [];
+  for (const [key, check] of Object.entries(coverage)) {
+    if (key === 'l13Prerequisite') {
+      if (!check.passed) failures.push('L13 Hindi/Marathi readiness prerequisite is not complete');
+    } else if (key === 'reviewedOrthographyFixtures') {
+      if (!check.passed) failures.push('missing reviewed Bengali Unicode spelling, punctuation, or literal-name fixtures');
     } else if (!check.passed) failures.push(`${key} has ${check.actual}; requires ${check.required}`);
   }
   return {
