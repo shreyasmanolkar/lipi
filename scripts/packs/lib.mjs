@@ -1,0 +1,799 @@
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+const LANGUAGES = new Set(['hi', 'mr', 'ta', 'bn']);
+const SLICES = new Set(['common', 'variant', 'mixed', 'literal']);
+const LITERAL_KINDS = new Set(['name', 'english', 'unknown']);
+const SCRIPT_PATTERNS = {
+  hi: /\p{Script_Extensions=Devanagari}/u,
+  mr: /\p{Script_Extensions=Devanagari}/u,
+  ta: /\p{Script_Extensions=Tamil}/u,
+  bn: /\p{Script_Extensions=Bengali}/u,
+};
+
+export function fail(message) {
+  throw new Error(message);
+}
+
+function record(value, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object`);
+  return value;
+}
+
+function exactKeys(value, allowed, label) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) fail(`${label} has unknown field ${key}`);
+  }
+}
+
+function string(value, label, { empty = false } = {}) {
+  if (typeof value !== 'string' || (!empty && value.trim() === '')) fail(`${label} must be a non-empty string`);
+  if (hasUnpairedSurrogate(value)) fail(`${label} contains malformed Unicode`);
+  return value;
+}
+
+function integer(value, label, min = 0) {
+  if (!Number.isSafeInteger(value) || value < min) fail(`${label} must be an integer >= ${min}`);
+  return value;
+}
+
+function number(value, label, min = 0, max = 1) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    fail(`${label} must be a finite number between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function utcDateTime(value, label) {
+  string(value, label);
+  const date = new Date(value);
+  const canonical = Number.isNaN(date.valueOf()) ? '' : date.toISOString();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) || (value !== canonical && value !== canonical.replace('.000Z', 'Z'))) {
+    fail(`${label} must be a valid UTC timestamp such as 2026-12-07T12:00:00Z`);
+  }
+}
+
+function array(value, label, { min = 0 } = {}) {
+  if (!Array.isArray(value) || value.length < min) fail(`${label} must be an array with at least ${min} item(s)`);
+  return value;
+}
+
+function compareText(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function uniqueBy(items, keyOf, label) {
+  const seen = new Set();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (seen.has(key)) fail(`${label} contains duplicate ${key}`);
+    seen.add(key);
+  }
+}
+
+function hasUnpairedSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+function normalizedNative(value, label, language) {
+  string(value, label);
+  if (value !== value.normalize('NFC')) fail(`${label} must be NFC normalized`);
+  if (!/\p{L}/u.test(value)) fail(`${label} must contain at least one letter`);
+  const script = SCRIPT_PATTERNS[language];
+  if (!script) fail(`${label} cannot be checked against an unsupported language script`);
+  let hasLanguageLetter = false;
+  for (const character of value) {
+    if (script.test(character) && /\p{L}/u.test(character)) hasLanguageLetter = true;
+    if (!script.test(character) && !/\p{M}/u.test(character) && !/[\u200c\u200d]/u.test(character)) {
+      fail(`${label} contains a character outside the ${language} script`);
+    }
+  }
+  if (!hasLanguageLetter) fail(`${label} must contain a letter in the ${language} script`);
+  return value;
+}
+
+function validateProvenanceRefs(refs, sourceIds, label) {
+  array(refs, label, { min: 1 });
+  for (const [index, refValue] of refs.entries()) {
+    const ref = record(refValue, `${label}[${index}]`);
+    exactKeys(ref, ['sourceId', 'rowId'], `${label}[${index}]`);
+    if (!sourceIds.has(string(ref.sourceId, `${label}[${index}].sourceId`))) fail(`${label}[${index}] refers to unknown source ${ref.sourceId}`);
+    string(ref.rowId, `${label}[${index}].rowId`);
+  }
+  uniqueBy(refs, (ref) => `${ref.sourceId}\u0000${ref.rowId}`, label);
+}
+
+function validateSources(sources, label = 'sources') {
+  array(sources, label, { min: 1 });
+  const ids = new Set();
+  for (const [index, itemValue] of sources.entries()) {
+    const item = record(itemValue, `${label}[${index}]`);
+    exactKeys(item, ['id', 'kind', 'name', 'version', 'sha256', 'uri', 'licenseId', 'licenseUrl', 'attribution', 'notice', 'redistribution', 'derivativeTerms'], `${label}[${index}]`);
+    const id = string(item.id, `${label}[${index}].id`);
+    if (ids.has(id)) fail(`${label} contains duplicate source ${id}`);
+    ids.add(id);
+    if (!['dataset', 'reviewer-authored', 'project'].includes(item.kind)) fail(`${label}[${index}].kind is unsupported`);
+    for (const key of ['name', 'version', 'uri', 'licenseId', 'licenseUrl', 'attribution', 'notice', 'redistribution', 'derivativeTerms']) string(item[key], `${label}[${index}].${key}`);
+    if (!/^[a-f\d]{64}$/i.test(string(item.sha256, `${label}[${index}].sha256`))) fail(`${label}[${index}].sha256 must be a SHA-256 hex digest`);
+  }
+  return ids;
+}
+
+function validateReviewers(reviewers, language, label = 'reviewers') {
+  array(reviewers, label, { min: 1 });
+  const byId = new Map();
+  for (const [index, reviewerValue] of reviewers.entries()) {
+    const reviewer = record(reviewerValue, `${label}[${index}]`);
+    exactKeys(reviewer, ['id', 'proficiency', 'languages'], `${label}[${index}]`);
+    const id = string(reviewer.id, `${label}[${index}].id`);
+    if (byId.has(id)) fail(`${label} contains duplicate reviewer ${id}`);
+    if (reviewer.proficiency !== 'proficient') fail(`${label}[${index}] must document proficient review`);
+    const languages = array(reviewer.languages, `${label}[${index}].languages`, { min: 1 });
+    for (const reviewedLanguage of languages) {
+      if (!LANGUAGES.has(reviewedLanguage)) fail(`${label}[${index}] has unsupported language ${reviewedLanguage}`);
+    }
+    if (!languages.includes(language)) fail(`${label}[${index}] is not qualified for ${language}`);
+    byId.set(id, reviewer);
+  }
+  return byId;
+}
+
+function validateReview(reviewValue, reviewerById, label) {
+  const review = record(reviewValue, label);
+  exactKeys(review, ['reviewers', 'adjudication'], label);
+  const decisions = array(review.reviewers, `${label}.reviewers`, { min: 1 });
+  uniqueBy(decisions, (decision) => decision.reviewerId, `${label}.reviewers`);
+  for (const [index, decisionValue] of decisions.entries()) {
+    const decision = record(decisionValue, `${label}.reviewers[${index}]`);
+    exactKeys(decision, ['reviewerId', 'decision', 'reviewedAt'], `${label}.reviewers[${index}]`);
+    const reviewerId = string(decision.reviewerId, `${label}.reviewers[${index}].reviewerId`);
+    if (!reviewerById.has(reviewerId)) fail(`${label} references unknown reviewer ${reviewerId}`);
+    if (!['approve', 'reject', 'dispute'].includes(decision.decision)) fail(`${label} has invalid decision ${decision.decision}`);
+    utcDateTime(decision.reviewedAt, `${label}.reviewers[${index}].reviewedAt`);
+  }
+  const disputed = decisions.some((decision) => decision.decision !== 'approve');
+  if (disputed && !review.adjudication) fail(`${label} has a disputed/rejected decision without two-reviewer adjudication`);
+  if (review.adjudication) {
+    const adjudication = record(review.adjudication, `${label}.adjudication`);
+    exactKeys(adjudication, ['reviewerIds', 'outcome', 'rationale', 'reviewedAt'], `${label}.adjudication`);
+    const adjudicators = array(adjudication.reviewerIds, `${label}.adjudication.reviewerIds`, { min: 2 });
+    uniqueBy(adjudicators, (id) => id, `${label}.adjudication.reviewerIds`);
+    for (const reviewerId of adjudicators) {
+      string(reviewerId, `${label}.adjudication.reviewerIds[]`);
+      if (!reviewerById.has(reviewerId)) fail(`${label}.adjudication references unknown reviewer ${reviewerId}`);
+    }
+    if (adjudicators.length !== 2) fail(`${label}.adjudication must name exactly two proficient reviewers`);
+    if (!['approve', 'reject'].includes(adjudication.outcome)) fail(`${label}.adjudication.outcome must be approve or reject`);
+    string(adjudication.rationale, `${label}.adjudication.rationale`);
+    utcDateTime(adjudication.reviewedAt, `${label}.adjudication.reviewedAt`);
+    if (adjudication.outcome !== 'approve') fail(`${label} was rejected during adjudication`);
+  }
+  if (decisions.every((decision) => decision.decision === 'reject')) fail(`${label} was rejected by all reviewers`);
+}
+
+function validatePack(input) {
+  const pack = record(input, 'pack');
+  exactKeys(pack, ['schemaVersion', 'id', 'language', 'packVersion', 'sources', 'reviewers', 'rankingPolicy', 'entries', 'rules', 'notices'], 'pack');
+  if (pack.schemaVersion !== 1) fail('pack.schemaVersion must be 1');
+  string(pack.id, 'pack.id');
+  if (!LANGUAGES.has(pack.language)) fail(`unsupported language ${pack.language}`);
+  string(pack.packVersion, 'pack.packVersion');
+  const sourceIds = validateSources(pack.sources);
+  const reviewerById = validateReviewers(pack.reviewers, pack.language);
+
+  const policy = record(pack.rankingPolicy, 'pack.rankingPolicy');
+  exactKeys(policy, ['id', 'version', 'scoreScale', 'candidatePrecedence', 'tieBreak', 'aliasNormalization', 'autoCommit'], 'pack.rankingPolicy');
+  string(policy.id, 'pack.rankingPolicy.id');
+  string(policy.version, 'pack.rankingPolicy.version');
+  if (policy.scoreScale !== '0..1') fail('pack.rankingPolicy.scoreScale must be 0..1');
+  const precedence = array(policy.candidatePrecedence, 'pack.rankingPolicy.candidatePrecedence', { min: 1 });
+  for (const value of precedence) if (!['override', 'exact-alias', 'fuzzy-alias', 'rules'].includes(value)) fail(`unsupported candidate precedence ${value}`);
+  uniqueBy(precedence, (value) => value, 'pack.rankingPolicy.candidatePrecedence');
+  const tieBreak = array(policy.tieBreak, 'pack.rankingPolicy.tieBreak', { min: 1 });
+  for (const value of tieBreak) if (!['score-desc', 'candidate-nfc-lexical', 'entry-id-lexical'].includes(value)) fail(`unsupported tie break ${value}`);
+  if (tieBreak.length !== 2 || tieBreak[0] !== 'score-desc' || tieBreak[1] !== 'candidate-nfc-lexical') {
+    fail('ranking tieBreak must be score-desc followed by candidate-nfc-lexical');
+  }
+  if (policy.aliasNormalization !== 'ascii-lowercase') fail('pack.rankingPolicy.aliasNormalization must be ascii-lowercase');
+  const autoCommit = record(policy.autoCommit, 'pack.rankingPolicy.autoCommit');
+  exactKeys(autoCommit, ['confidenceMetric', 'targetPrecision', 'threshold', 'calibrationSetId'], 'pack.rankingPolicy.autoCommit');
+  if (autoCommit.confidenceMetric !== 'top1-score') fail('autoCommit.confidenceMetric must be top1-score');
+  number(autoCommit.targetPrecision, 'autoCommit.targetPrecision', 0, 1);
+  if (autoCommit.threshold !== null) number(autoCommit.threshold, 'autoCommit.threshold');
+  if (autoCommit.calibrationSetId !== null) string(autoCommit.calibrationSetId, 'autoCommit.calibrationSetId');
+  if ((autoCommit.threshold === null) !== (autoCommit.calibrationSetId === null)) {
+    fail('autoCommit.threshold and calibrationSetId must both be null or both be set');
+  }
+
+  const entries = array(pack.entries, 'pack.entries', { min: 1 });
+  uniqueBy(entries, (entry) => entry.id, 'pack.entries');
+  uniqueBy(entries, (entry) => entry.native, 'pack.entries native forms');
+  const aliasByKey = new Map();
+  for (const [index, entryValue] of entries.entries()) {
+    const entry = record(entryValue, `pack.entries[${index}]`);
+    exactKeys(entry, ['id', 'native', 'groupId', 'commonness', 'provenance', 'review', 'aliases'], `pack.entries[${index}]`);
+    string(entry.id, `pack.entries[${index}].id`);
+    normalizedNative(entry.native, `pack.entries[${index}].native`, pack.language);
+    if (entry.groupId !== undefined) string(entry.groupId, `pack.entries[${index}].groupId`);
+    if (!['common', 'other'].includes(entry.commonness)) fail(`pack.entries[${index}].commonness must be common or other`);
+    validateProvenanceRefs(entry.provenance, sourceIds, `pack.entries[${index}].provenance`);
+    validateReview(entry.review, reviewerById, `pack.entries[${index}].review`);
+    const aliases = array(entry.aliases, `pack.entries[${index}].aliases`, { min: 1 });
+    uniqueBy(aliases, (alias) => alias.normalizedKey, `pack.entries[${index}].aliases`);
+    for (const [aliasIndex, aliasValue] of aliases.entries()) {
+      const alias = record(aliasValue, `pack.entries[${index}].aliases[${aliasIndex}]`);
+      exactKeys(alias, ['text', 'normalizedKey', 'naturalness', 'attestationCount', 'variantType', 'ambiguity', 'ambiguityGroup', 'provenance', 'review'], `pack.entries[${index}].aliases[${aliasIndex}]`);
+      const text = string(alias.text, `pack.entries[${index}].aliases[${aliasIndex}].text`);
+      if (!/^[A-Za-z]{1,64}$/.test(text)) fail(`alias ${text} must contain 1-64 ASCII letters`);
+      const key = text.toLowerCase();
+      if (alias.normalizedKey !== key) fail(`alias ${text} normalizedKey must be ${key}`);
+      if (!['natural', 'acceptable'].includes(alias.naturalness)) fail(`alias ${text} needs a reviewed naturalness decision`);
+      if (alias.attestationCount !== undefined) integer(alias.attestationCount, `alias ${text}.attestationCount`, 1);
+      if (alias.variantType !== undefined && !['vowel-length', 'aspiration', 'nasalization', 'conjunct', 'gemination', 'consonant-distinction', 'other'].includes(alias.variantType)) {
+        fail(`alias ${text}.variantType is unsupported`);
+      }
+      if (!['unambiguous', 'ambiguous'].includes(alias.ambiguity)) fail(`alias ${text} has invalid ambiguity state`);
+      if (alias.ambiguity === 'ambiguous') string(alias.ambiguityGroup, `alias ${text}.ambiguityGroup`);
+      else if (alias.ambiguityGroup !== undefined) fail(`alias ${text} cannot have ambiguityGroup unless ambiguous`);
+      validateProvenanceRefs(alias.provenance, sourceIds, `alias ${text}.provenance`);
+      validateReview(alias.review, reviewerById, `alias ${text}.review`);
+      const mapped = aliasByKey.get(key) ?? [];
+      mapped.push({ native: entry.native, ambiguity: alias.ambiguity, group: alias.ambiguityGroup, label: text });
+      aliasByKey.set(key, mapped);
+    }
+  }
+  for (const [key, mappings] of aliasByKey) {
+    const targets = new Set(mappings.map((mapping) => mapping.native));
+    if (mappings.some((mapping) => mapping.ambiguity === 'ambiguous') && targets.size < 2) {
+      fail(`alias key ${key} is marked ambiguous without multiple reviewed native targets`);
+    }
+    if (targets.size > 1) {
+      const groups = new Set(mappings.map((mapping) => mapping.group));
+      if (mappings.some((mapping) => mapping.ambiguity !== 'ambiguous') || groups.size !== 1 || groups.has(undefined)) {
+        fail(`alias key ${key} maps to multiple words without one reviewed ambiguity group`);
+      }
+    }
+  }
+
+  const rules = array(pack.rules, 'pack.rules');
+  uniqueBy(rules, (rule) => rule.id, 'pack.rules');
+  for (const [index, ruleValue] of rules.entries()) {
+    const rule = record(ruleValue, `pack.rules[${index}]`);
+    exactKeys(rule, ['id', 'kind', 'from', 'to', 'priority', 'provenance', 'review'], `pack.rules[${index}]`);
+    string(rule.id, `pack.rules[${index}].id`);
+    if (!['roman-map', 'orthographic-map'].includes(rule.kind)) fail(`pack.rules[${index}].kind is unsupported`);
+    string(rule.from, `pack.rules[${index}].from`);
+    string(rule.to, `pack.rules[${index}].to`);
+    if (rule.from === rule.to) fail(`pack.rules[${index}] is a no-op`);
+    integer(rule.priority, `pack.rules[${index}].priority`);
+    validateProvenanceRefs(rule.provenance, sourceIds, `pack.rules[${index}].provenance`);
+    validateReview(rule.review, reviewerById, `pack.rules[${index}].review`);
+  }
+  const notices = array(pack.notices, 'pack.notices');
+  for (const [index, notice] of notices.entries()) string(notice, `pack.notices[${index}]`);
+  uniqueBy(notices, (notice) => notice, 'pack.notices');
+  return pack;
+}
+
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalValue(value[key])]));
+}
+
+export function canonicalStringify(value) {
+  return JSON.stringify(canonicalValue(value));
+}
+
+export function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function sortRefs(refs) {
+  return [...refs].sort((a, b) => compareText(a.sourceId, b.sourceId) || compareText(a.rowId, b.rowId));
+}
+
+function sortReview(review) {
+  return {
+    reviewers: [...review.reviewers].sort((a, b) => compareText(a.reviewerId, b.reviewerId)),
+    ...(review.adjudication ? { adjudication: { ...review.adjudication, reviewerIds: [...review.adjudication.reviewerIds].sort() } } : {}),
+  };
+}
+
+function canonicalPack(pack) {
+  const sorted = structuredClone(pack);
+  sorted.sources.sort((a, b) => compareText(a.id, b.id));
+  sorted.reviewers.sort((a, b) => compareText(a.id, b.id));
+  for (const reviewer of sorted.reviewers) reviewer.languages.sort(compareText);
+  sorted.entries.sort((a, b) => compareText(a.native, b.native) || compareText(a.id, b.id));
+  for (const entry of sorted.entries) {
+    entry.provenance = sortRefs(entry.provenance);
+    entry.review = sortReview(entry.review);
+    entry.aliases.sort((a, b) => compareText(a.normalizedKey, b.normalizedKey) || compareText(a.text, b.text));
+    for (const alias of entry.aliases) {
+      alias.provenance = sortRefs(alias.provenance);
+      alias.review = sortReview(alias.review);
+    }
+  }
+  sorted.rules.sort((a, b) => a.priority - b.priority || compareText(a.id, b.id));
+  for (const rule of sorted.rules) {
+    rule.provenance = sortRefs(rule.provenance);
+    rule.review = sortReview(rule.review);
+  }
+  sorted.notices.sort();
+  return sorted;
+}
+
+export function compilePack(input) {
+  validatePack(input);
+  const pack = canonicalPack(input);
+  const assetText = `${canonicalStringify(pack)}\n`;
+  const sources = pack.sources.map((source) => ({
+    sourceId: source.id,
+    name: source.name,
+    licenseId: source.licenseId,
+    licenseUrl: source.licenseUrl,
+    attribution: source.attribution,
+    notice: source.notice,
+    redistribution: source.redistribution,
+    derivativeTerms: source.derivativeTerms,
+  }));
+  const aliasCount = pack.entries.reduce((sum, entry) => sum + entry.aliases.length, 0);
+  const manifest = {
+    schemaVersion: 1,
+    packId: pack.id,
+    language: pack.language,
+    packVersion: pack.packVersion,
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    asset: { file: 'pack.json', sha256: sha256(assetText), bytes: Buffer.byteLength(assetText) },
+    counts: {
+      sources: pack.sources.length,
+      entries: pack.entries.length,
+      commonForms: pack.entries.filter((entry) => entry.commonness === 'common').length,
+      otherForms: pack.entries.filter((entry) => entry.commonness === 'other').length,
+      aliases: aliasCount,
+      attestedAliases: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.attestationCount !== undefined).length, 0),
+      sourceAttestations: pack.entries.reduce((sum, entry) => sum + entry.aliases.reduce((aliasSum, alias) => aliasSum + (alias.attestationCount ?? 0), 0), 0),
+      ambiguousAliases: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.ambiguity === 'ambiguous').length, 0),
+      rules: pack.rules.length,
+      reviewers: pack.reviewers.length,
+      provenanceRefs: pack.entries.reduce((sum, entry) => sum + entry.provenance.length + entry.aliases.reduce((aliasSum, alias) => aliasSum + alias.provenance.length, 0), 0) + pack.rules.reduce((sum, rule) => sum + rule.provenance.length, 0),
+      adjudications: pack.entries.reduce((sum, entry) => sum + entry.aliases.filter((alias) => alias.review.adjudication).length, 0) + pack.rules.filter((rule) => rule.review.adjudication).length,
+    },
+    notices: sources,
+    packNotices: pack.notices,
+  };
+  const noticeText = [
+    `Lipi pack ${pack.id} ${pack.packVersion}`,
+    `Language: ${pack.language}`,
+    ...sources.flatMap((source) => [
+      '',
+      `Source: ${source.name} (${source.sourceId})`,
+      `License: ${source.licenseId} — ${source.licenseUrl}`,
+      `Attribution: ${source.attribution}`,
+      `Redistribution: ${source.redistribution}`,
+      `Derivative terms: ${source.derivativeTerms}`,
+      `Notice: ${source.notice}`,
+    ]),
+    ...pack.notices.map((notice) => `Notice: ${notice}`),
+    '',
+  ].join('\n');
+  return { pack, assetText, manifest, manifestText: `${canonicalStringify(manifest)}\n`, noticeText };
+}
+
+export async function readJson(path) {
+  return JSON.parse(await readFile(path, 'utf8'));
+}
+
+export async function writeCompiledPack(result, outDir) {
+  await mkdir(outDir, { recursive: true });
+  await Promise.all([
+    writeFile(join(outDir, 'pack.json'), result.assetText),
+    writeFile(join(outDir, 'manifest.json'), result.manifestText),
+    writeFile(join(outDir, 'NOTICE.txt'), result.noticeText),
+  ]);
+}
+
+function validateEvalCorpus(input, { requireHoldoutCounts = false } = {}) {
+  const corpus = record(input, 'corpus');
+  exactKeys(corpus, ['schemaVersion', 'id', 'language', 'split', 'frozenAt', 'sources', 'reviewers', 'cases'], 'corpus');
+  if (corpus.schemaVersion !== 1) fail('corpus.schemaVersion must be 1');
+  string(corpus.id, 'corpus.id');
+  if (!LANGUAGES.has(corpus.language)) fail(`unsupported corpus language ${corpus.language}`);
+  if (!['train', 'calibration', 'holdout'].includes(corpus.split)) fail(`unsupported corpus split ${corpus.split}`);
+  if (corpus.split === 'holdout') {
+    string(corpus.frozenAt, 'corpus.frozenAt');
+    const parsedDate = new Date(`${corpus.frozenAt}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(corpus.frozenAt) || Number.isNaN(parsedDate.valueOf()) || parsedDate.toISOString().slice(0, 10) !== corpus.frozenAt) {
+      fail('corpus.frozenAt must be a valid YYYY-MM-DD date');
+    }
+  } else if (corpus.frozenAt !== undefined) fail('only holdout corpora may set frozenAt');
+  const sourceIds = validateSources(corpus.sources, 'corpus.sources');
+  const reviewerById = validateReviewers(corpus.reviewers, corpus.language, 'corpus.reviewers');
+  const cases = array(corpus.cases, 'corpus.cases', { min: 1 });
+  uniqueBy(cases, (item) => item.id, 'corpus.cases');
+  for (const [index, caseValue] of cases.entries()) {
+    const item = record(caseValue, `corpus.cases[${index}]`);
+    exactKeys(item, ['id', 'slice', 'input', 'groupId', 'literalKind', 'region', 'context', 'expected', 'provenance'], `corpus.cases[${index}]`);
+    string(item.id, `corpus.cases[${index}].id`);
+    if (!SLICES.has(item.slice)) fail(`corpus.cases[${index}].slice is invalid`);
+    const inputText = string(item.input, `corpus.cases[${index}].input`);
+    if (!/^[A-Za-z]{1,64}$/.test(inputText)) fail(`corpus.cases[${index}].input must be 1-64 ASCII letters`);
+    if (item.groupId !== undefined) string(item.groupId, `corpus.cases[${index}].groupId`);
+    if (item.slice === 'literal') {
+      if (!LITERAL_KINDS.has(item.literalKind)) fail(`corpus.cases[${index}].literalKind must be name, english, or unknown`);
+      if (item.expected?.kind !== 'latin') fail(`corpus.cases[${index}] literal cases must be expected to remain Latin`);
+    } else if (['common', 'variant'].includes(item.slice) && item.expected?.kind !== 'native') {
+      fail(`corpus.cases[${index}] ${item.slice} cases must have native expected targets`);
+    } else if (item.literalKind !== undefined && !LITERAL_KINDS.has(item.literalKind)) fail(`corpus.cases[${index}].literalKind is invalid`);
+    validateProvenanceRefs(item.provenance, sourceIds, `corpus.cases[${index}].provenance`);
+    if (item.slice === 'mixed') {
+      if (!['prose', 'code'].includes(item.region)) fail(`corpus.cases[${index}].region must be prose or code`);
+      const context = record(item.context, `corpus.cases[${index}].context`);
+      exactKeys(context, ['lineId', 'text', 'from', 'to', 'protectedRanges'], `corpus.cases[${index}].context`);
+      string(context.lineId, `corpus.cases[${index}].context.lineId`);
+      const line = string(context.text, `corpus.cases[${index}].context.text`, { empty: true });
+      integer(context.from, `corpus.cases[${index}].context.from`);
+      integer(context.to, `corpus.cases[${index}].context.to`, 1);
+      if (context.to <= context.from || line.slice(context.from, context.to) !== inputText) fail(`corpus.cases[${index}] mixed span does not match its line`);
+      const protectedRanges = array(context.protectedRanges, `corpus.cases[${index}].context.protectedRanges`, { min: 1 });
+      for (const [rangeIndex, rangeValue] of protectedRanges.entries()) {
+        const range = record(rangeValue, `corpus.cases[${index}].context.protectedRanges[${rangeIndex}]`);
+        exactKeys(range, ['from', 'to', 'kind'], `corpus.cases[${index}].context.protectedRanges[${rangeIndex}]`);
+        integer(range.from, `corpus.cases[${index}].context.protectedRanges[${rangeIndex}].from`);
+        integer(range.to, `corpus.cases[${index}].context.protectedRanges[${rangeIndex}].to`, 1);
+        if (range.to <= range.from || range.to > line.length) fail(`corpus.cases[${index}] has an invalid protected range`);
+        if (range.kind !== 'code') fail(`corpus.cases[${index}] protected ranges must be code`);
+      }
+      const orderedRanges = [...protectedRanges].sort((a, b) => a.from - b.from);
+      for (let rangeIndex = 1; rangeIndex < orderedRanges.length; rangeIndex += 1) {
+        if (orderedRanges[rangeIndex].from < orderedRanges[rangeIndex - 1].to) fail(`corpus.cases[${index}] has overlapping protected ranges`);
+      }
+      const inProtectedCode = protectedRanges.some((range) => context.from >= range.from && context.to <= range.to);
+      const overlapsProtectedCode = protectedRanges.some((range) => context.from < range.to && context.to > range.from);
+      if (item.region === 'code' && (!inProtectedCode || item.expected?.kind !== 'latin')) fail(`corpus.cases[${index}] code spans must be protected and expected to remain Latin`);
+      if (item.region === 'prose' && overlapsProtectedCode) fail(`corpus.cases[${index}] prose span overlaps a protected code range`);
+    } else {
+      if (item.context !== undefined || item.region !== undefined) fail(`corpus.cases[${index}] context and region are only valid for mixed lines`);
+    }
+    const expected = record(item.expected, `corpus.cases[${index}].expected`);
+    exactKeys(expected, ['kind', 'accepted', 'review'], `corpus.cases[${index}].expected`);
+    if (!['native', 'latin'].includes(expected.kind)) fail(`corpus.cases[${index}].expected.kind is invalid`);
+    if (expected.kind === 'native') {
+      const accepted = array(expected.accepted, `corpus.cases[${index}].expected.accepted`, { min: 1 });
+      for (const [acceptedIndex, target] of accepted.entries()) normalizedNative(target, `corpus.cases[${index}].expected.accepted[${acceptedIndex}]`, corpus.language);
+      uniqueBy(accepted, (target) => target, `corpus.cases[${index}].expected.accepted`);
+    } else if (expected.accepted !== undefined) fail(`corpus.cases[${index}] literal expectation cannot list native forms`);
+    validateReview(expected.review, reviewerById, `corpus.cases[${index}].expected.review`);
+  }
+  if (requireHoldoutCounts) {
+    if (corpus.split !== 'holdout') fail('only a holdout corpus can be frozen');
+    const count = (slice) => cases.filter((item) => item.slice === slice).length;
+    if (count('common') !== 1000) fail(`holdout common-token count must be 1000, got ${count('common')}`);
+    if (count('variant') !== 300) fail(`holdout variant count must be 300, got ${count('variant')}`);
+    if (count('literal') !== 100) fail(`holdout literal count must be 100, got ${count('literal')}`);
+    const lineIds = new Set(cases.filter((item) => item.slice === 'mixed').map((item) => item.context.lineId));
+    if (lineIds.size !== 100) fail(`holdout must contain exactly 100 distinct mixed prose/code lines, got ${lineIds.size}`);
+    for (const kind of LITERAL_KINDS) if (!cases.some((item) => item.literalKind === kind)) fail(`holdout literal slice must include at least one ${kind}`);
+    for (const lineId of lineIds) {
+      const lineCases = cases.filter((item) => item.slice === 'mixed' && item.context.lineId === lineId);
+      const contextSignature = canonicalStringify({ text: lineCases[0].context.text, protectedRanges: lineCases[0].context.protectedRanges });
+      if (lineCases.some((item) => canonicalStringify({ text: item.context.text, protectedRanges: item.context.protectedRanges }) !== contextSignature)) {
+        fail(`mixed line ${lineId} has inconsistent source text or protected code ranges`);
+      }
+      if (!lineCases.some((item) => item.region === 'prose' && item.expected.kind === 'native')) fail(`mixed line ${lineId} needs a convertible prose span`);
+      if (!lineCases.some((item) => item.region === 'code' && item.expected.kind === 'latin')) fail(`mixed line ${lineId} needs a protected code span`);
+      const spans = lineCases.map((item) => `${item.context.from}:${item.context.to}`);
+      uniqueBy(spans, (span) => span, `mixed line ${lineId} spans`);
+    }
+  }
+  return corpus;
+}
+
+function canonicalCorpus(corpus) {
+  const sorted = structuredClone(corpus);
+  sorted.sources.sort((a, b) => compareText(a.id, b.id));
+  sorted.reviewers.sort((a, b) => compareText(a.id, b.id));
+  for (const reviewer of sorted.reviewers) reviewer.languages.sort(compareText);
+  sorted.cases.sort((a, b) => compareText(a.id, b.id));
+  for (const item of sorted.cases) {
+    item.provenance = sortRefs(item.provenance);
+    if (item.context) item.context.protectedRanges.sort((a, b) => a.from - b.from || a.to - b.to);
+    if (item.expected.accepted) item.expected.accepted.sort();
+    item.expected.review = sortReview(item.expected.review);
+  }
+  return sorted;
+}
+
+export function normalizeCorpus(input, options) {
+  validateEvalCorpus(input, options);
+  return canonicalCorpus(input);
+}
+
+function packVocabulary(pack) {
+  const aliases = new Map();
+  const natives = new Map();
+  const groups = new Map();
+  const add = (map, key, id) => {
+    if (!map.has(key)) map.set(key, new Set());
+    map.get(key).add(id);
+  };
+  for (const entry of pack.entries) {
+    add(natives, entry.native, entry.id);
+    if (entry.groupId) add(groups, entry.groupId, entry.id);
+    for (const alias of entry.aliases) add(aliases, alias.normalizedKey, entry.id);
+  }
+  return { aliases, natives, groups };
+}
+
+function corpusVocabulary(corpus) {
+  const aliases = new Map();
+  const natives = new Map();
+  const groups = new Map();
+  for (const item of corpus.cases) {
+    const key = item.input.toLowerCase();
+    if (!aliases.has(key)) aliases.set(key, new Set());
+    aliases.get(key).add(item.id);
+    if (item.groupId) {
+      if (!groups.has(item.groupId)) groups.set(item.groupId, new Set());
+      groups.get(item.groupId).add(item.id);
+    }
+    for (const target of item.expected.accepted ?? []) {
+      if (!natives.has(target)) natives.set(target, new Set());
+      natives.get(target).add(item.id);
+    }
+  }
+  return { aliases, natives, groups };
+}
+
+export function auditOverlap(pack, calibrationInput, holdoutInput) {
+  const calibration = normalizeCorpus(calibrationInput);
+  const holdout = normalizeCorpus(holdoutInput, { requireHoldoutCounts: true });
+  if (pack.language !== calibration.language || pack.language !== holdout.language) fail('pack, calibration, and holdout languages must match');
+  if (calibration.split !== 'calibration' || holdout.split !== 'holdout') fail('overlap audit needs calibration and holdout corpora');
+  const train = packVocabulary(pack);
+  const calibrationKeys = corpusVocabulary(calibration);
+  const holdoutKeys = corpusVocabulary(holdout);
+  const intersectionCount = (left, right) => {
+    const overlap = [];
+    for (const [key, ids] of left) if (right.has(key)) overlap.push({ leftIds: [...ids].sort(compareText), rightIds: [...right.get(key)].sort(compareText) });
+    return { count: overlap.length, examples: overlap.slice(0, 10) };
+  };
+  const calibrationAliasOverlap = intersectionCount(train.aliases, calibrationKeys.aliases);
+  const holdoutAliasOverlap = intersectionCount(train.aliases, holdoutKeys.aliases);
+  const calibrationNativeOverlap = intersectionCount(train.natives, calibrationKeys.natives);
+  const holdoutNativeOverlap = intersectionCount(train.natives, holdoutKeys.natives);
+  const calibrationGroupOverlap = intersectionCount(train.groups, calibrationKeys.groups);
+  const holdoutGroupOverlap = intersectionCount(train.groups, holdoutKeys.groups);
+  const calibrationHoldoutAliasOverlap = intersectionCount(calibrationKeys.aliases, holdoutKeys.aliases);
+  const calibrationHoldoutNativeOverlap = intersectionCount(calibrationKeys.natives, holdoutKeys.natives);
+  const calibrationHoldoutGroupOverlap = intersectionCount(calibrationKeys.groups, holdoutKeys.groups);
+  const report = {
+    language: pack.language,
+    calibrationSetId: calibration.id,
+    holdoutSetId: holdout.id,
+    overlaps: {
+      trainingCalibration: { aliases: calibrationAliasOverlap, nativeForms: calibrationNativeOverlap, equivalenceGroups: calibrationGroupOverlap },
+      trainingHoldout: { aliases: holdoutAliasOverlap, nativeForms: holdoutNativeOverlap, equivalenceGroups: holdoutGroupOverlap },
+      calibrationHoldout: { aliases: calibrationHoldoutAliasOverlap, nativeForms: calibrationHoldoutNativeOverlap, equivalenceGroups: calibrationHoldoutGroupOverlap },
+    },
+  };
+  const totals = [calibrationAliasOverlap, holdoutAliasOverlap, calibrationNativeOverlap, holdoutNativeOverlap, calibrationGroupOverlap, holdoutGroupOverlap, calibrationHoldoutAliasOverlap, calibrationHoldoutNativeOverlap, calibrationHoldoutGroupOverlap];
+  report.passed = totals.every((item) => item.count === 0);
+  return report;
+}
+
+function validatePredictionFile(input, corpus, { requireDecision = true } = {}) {
+  const predictions = record(input, 'predictions');
+  exactKeys(predictions, ['schemaVersion', 'corpusId', 'rows'], 'predictions');
+  if (predictions.schemaVersion !== 1) fail('predictions.schemaVersion must be 1');
+  if (predictions.corpusId !== corpus.id) fail(`predictions.corpusId must be ${corpus.id}`);
+  const rows = array(predictions.rows, 'predictions.rows');
+  uniqueBy(rows, (row) => row.caseId, 'predictions.rows');
+  const byId = new Map();
+  for (const [index, rowValue] of rows.entries()) {
+    const row = record(rowValue, `predictions.rows[${index}]`);
+    exactKeys(row, ['caseId', 'candidates', 'automatic'], `predictions.rows[${index}]`);
+    string(row.caseId, `predictions.rows[${index}].caseId`);
+    const candidates = array(row.candidates, `predictions.rows[${index}].candidates`);
+    if (candidates.length > 5) fail(`predictions.rows[${index}] has more than five candidates`);
+    const seenText = new Set();
+    let previousScore = Infinity;
+    let previousText = '';
+    for (const [candidateIndex, candidateValue] of candidates.entries()) {
+      const candidate = record(candidateValue, `predictions.rows[${index}].candidates[${candidateIndex}]`);
+      exactKeys(candidate, ['text', 'score'], `predictions.rows[${index}].candidates[${candidateIndex}]`);
+      normalizedNative(candidate.text, `predictions.rows[${index}].candidates[${candidateIndex}].text`, corpus.language);
+      number(candidate.score, `predictions.rows[${index}].candidates[${candidateIndex}].score`);
+      if (seenText.has(candidate.text)) fail(`prediction ${row.caseId} has duplicate candidate ${candidate.text}`);
+      if (candidate.score > previousScore || (candidate.score === previousScore && previousText && compareText(candidate.text, previousText) < 0)) {
+        fail(`prediction ${row.caseId} candidates are not in score-descending, NFC-lexical order`);
+      }
+      seenText.add(candidate.text);
+      previousScore = candidate.score;
+      previousText = candidate.text;
+    }
+    if (requireDecision && !row.automatic) fail(`prediction ${row.caseId} is missing automatic decision`);
+    if (row.automatic) {
+      const automatic = record(row.automatic, `predictions.rows[${index}].automatic`);
+      exactKeys(automatic, ['kind', 'text'], `predictions.rows[${index}].automatic`);
+      if (!['native', 'latin'].includes(automatic.kind)) fail(`prediction ${row.caseId} has invalid automatic kind`);
+      string(automatic.text, `prediction ${row.caseId} automatic.text`);
+      if (automatic.kind === 'native') normalizedNative(automatic.text, `prediction ${row.caseId} automatic.text`, corpus.language);
+    }
+    byId.set(row.caseId, row);
+  }
+  const expectedIds = new Set(corpus.cases.map((item) => item.id));
+  for (const id of expectedIds) if (!byId.has(id)) fail(`predictions missing case ${id}`);
+  for (const id of byId.keys()) if (!expectedIds.has(id)) fail(`predictions contain unknown case ${id}`);
+  return byId;
+}
+
+function rate(hits, denominator) {
+  return { hits, denominator, rate: denominator === 0 ? null : hits / denominator };
+}
+
+function scoreSlice(cases, predictions) {
+  let nativeCount = 0;
+  let top1Hits = 0;
+  let top5Hits = 0;
+  let correctionHits = 0;
+  let fallbackHits = 0;
+  let literalCount = 0;
+  let literalPreserved = 0;
+  let falseConversions = 0;
+  for (const item of cases) {
+    const prediction = predictions.get(item.id);
+    const top = prediction.candidates;
+    const automatic = prediction.automatic;
+    const matchesNative = item.expected.kind === 'native' && item.expected.accepted.includes(automatic?.text) && automatic?.kind === 'native';
+    if (item.expected.kind === 'native') {
+      nativeCount += 1;
+      if (item.expected.accepted.includes(top[0]?.text)) top1Hits += 1;
+      if (top.slice(0, 5).some((candidate) => item.expected.accepted.includes(candidate.text))) top5Hits += 1;
+      if (matchesNative) correctionHits += 1;
+    } else {
+      literalCount += 1;
+      if (automatic?.kind === 'native') falseConversions += 1;
+      if (automatic?.kind === 'latin' && automatic.text === item.input) literalPreserved += 1;
+    }
+    if (automatic?.kind === 'latin' && automatic.text === item.input) fallbackHits += 1;
+  }
+  return {
+    cases: cases.length,
+    nativeTargets: nativeCount,
+    literalTargets: literalCount,
+    top1: rate(top1Hits, nativeCount),
+    top5: rate(top5Hits, nativeCount),
+    correction: rate(correctionHits, nativeCount),
+    latinFallback: rate(fallbackHits, cases.length),
+    literalPreservation: rate(literalPreserved, literalCount),
+    falseConversions: rate(falseConversions, literalCount),
+  };
+}
+
+export function evaluateCorpus(corpusInput, manifest, predictionInput) {
+  const corpus = normalizeCorpus(corpusInput, { requireHoldoutCounts: true });
+  if (manifest.schemaVersion !== 1 || manifest.language !== corpus.language || manifest.holdoutSetId !== corpus.id || manifest.overlapAudit?.passed !== true) fail('frozen manifest does not match an overlap-cleared evaluation corpus');
+  const corpusDigest = sha256(`${canonicalStringify(corpus)}\n`);
+  if (manifest.corpusSha256 !== corpusDigest) fail('corpus content does not match frozen manifest hash');
+  const predictions = validatePredictionFile(predictionInput, corpus);
+  const slices = {};
+  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions);
+  slices.all = scoreSlice(corpus.cases, predictions);
+  return {
+    schemaVersion: 1,
+    language: corpus.language,
+    corpusId: corpus.id,
+    corpusSha256: corpusDigest,
+    rankingPolicy: manifest.rankingPolicy,
+    denominatorDefinitions: {
+      top1: 'Cases with at least one accepted native target; hit when the first ranked candidate exactly matches an accepted NFC target.',
+      top5: 'Same denominator as top1; hit when any of the first five ranked candidates exactly matches an accepted NFC target.',
+      correction: 'Cases whose adjudicated expected action is a native conversion; hit when the automatic decision is an accepted NFC native target.',
+      latinFallback: 'All scored cases in the slice; hit when the automatic decision preserves the exact original Roman input as Latin.',
+      literalPreservation: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision preserves the exact original Roman input.',
+      falseConversions: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision is native text.',
+      mixed: 'One scored case per annotated span; distinct source-line count is reported in the corpus manifest.',
+    },
+    slices,
+  };
+}
+
+export function combineEvaluationReports(reports) {
+  array(reports, 'evaluation reports', { min: 1 });
+  const byLanguage = new Map();
+  for (const report of reports) {
+    if (!LANGUAGES.has(report.language)) fail(`evaluation report has unsupported language ${report.language}`);
+    if (byLanguage.has(report.language)) fail(`duplicate evaluation report for ${report.language}`);
+    byLanguage.set(report.language, report);
+  }
+  for (const language of LANGUAGES) if (!byLanguage.has(language)) fail(`missing evaluation report for ${language}`);
+  const languages = Object.fromEntries([...byLanguage.entries()].sort(([left], [right]) => compareText(left, right)).map(([language, report]) => [language, {
+    corpusId: report.corpusId,
+    corpusSha256: report.corpusSha256,
+    rankingPolicy: report.rankingPolicy,
+    slices: report.slices,
+  }]));
+  const denominatorDefinitions = byLanguage.values().next().value.denominatorDefinitions;
+  return { schemaVersion: 1, denominatorDefinitions, languages };
+}
+
+export function calibrateThreshold(corpusInput, predictionInput, targetPrecision) {
+  const corpus = normalizeCorpus(corpusInput);
+  if (corpus.split !== 'calibration') fail('threshold calibration requires a calibration corpus');
+  number(targetPrecision, 'targetPrecision', 0, 1);
+  const rows = validatePredictionFile(predictionInput, corpus, { requireDecision: false });
+  const candidates = [...new Set([...rows.values()].filter((row) => row.candidates.length).map((row) => row.candidates[0].score))].sort((a, b) => a - b);
+  let selected = null;
+  for (const threshold of candidates) {
+    const included = corpus.cases.filter((item) => (rows.get(item.id).candidates[0]?.score ?? -1) >= threshold);
+    const correct = included.filter((item) => item.expected.kind === 'native' && item.expected.accepted.includes(rows.get(item.id).candidates[0].text)).length;
+    const precision = included.length ? correct / included.length : null;
+    if (precision !== null && precision >= targetPrecision) {
+      selected = { threshold, automaticCases: included.length, correct, precision, coverage: included.length / corpus.cases.length };
+      break;
+    }
+  }
+  return {
+    schemaVersion: 1,
+    language: corpus.language,
+    calibrationSetId: corpus.id,
+    calibrationSetSha256: sha256(`${canonicalStringify(corpus)}\n`),
+    targetPrecision,
+    confidenceMetric: 'top1-score',
+    denominatorDefinitions: {
+      precision: 'Correct top-ranked native predictions at or above threshold divided by all cases at or above threshold, including expected Latin literals.',
+      coverage: 'Cases at or above threshold divided by every scored case in the calibration corpus.',
+    },
+    result: selected ? { status: 'candidate-threshold', ...selected } : { status: 'no-threshold-meets-target', threshold: null, automaticCases: 0, correct: 0, precision: null, coverage: 0 },
+  };
+}
+
+export async function writeJson(path, value) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${canonicalStringify(value)}\n`);
+}
+
+export function freezeManifest(pack, calibrationInput, holdoutInput) {
+  const calibration = normalizeCorpus(calibrationInput);
+  const holdout = normalizeCorpus(holdoutInput, { requireHoldoutCounts: true });
+  const overlap = auditOverlap(pack, calibration, holdout);
+  if (!overlap.passed) fail('cannot freeze holdout: overlap audit found shared training/calibration/test keys');
+  const canonical = canonicalCorpus(holdout);
+  return {
+    schemaVersion: 1,
+    language: holdout.language,
+    holdoutSetId: holdout.id,
+    frozenAt: holdout.frozenAt,
+    corpusSha256: sha256(`${canonicalStringify(canonical)}\n`),
+    counts: {
+      commonTokens: canonical.cases.filter((item) => item.slice === 'common').length,
+      variants: canonical.cases.filter((item) => item.slice === 'variant').length,
+      mixedLines: new Set(canonical.cases.filter((item) => item.slice === 'mixed').map((item) => item.context.lineId)).size,
+      mixedScoredSpans: canonical.cases.filter((item) => item.slice === 'mixed').length,
+      literalCases: canonical.cases.filter((item) => item.slice === 'literal').length,
+      literalKinds: Object.fromEntries([...LITERAL_KINDS].sort().map((kind) => [kind, canonical.cases.filter((item) => item.literalKind === kind).length])),
+      totalScoredCases: canonical.cases.length,
+    },
+    calibrationSetId: calibration.id,
+    calibrationSetSha256: sha256(`${canonicalStringify(calibration)}\n`),
+    trainingPackId: pack.id,
+    trainingPackVersion: pack.packVersion,
+    trainingPackSha256: sha256(`${canonicalStringify(canonicalPack(pack))}\n`),
+    rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    sources: canonical.sources.map((item) => ({ ...item })),
+    reviewerIds: canonical.reviewers.map((item) => item.id),
+    overlapAudit: overlap,
+  };
+}
+

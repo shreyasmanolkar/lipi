@@ -1,0 +1,266 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  auditOverlap,
+  calibrateThreshold,
+  combineEvaluationReports,
+  compilePack,
+  evaluateCorpus,
+  freezeManifest,
+} from '../../scripts/packs/lib.mjs';
+
+const source = {
+  id: 'synthetic-fixture',
+  kind: 'project',
+  name: 'Synthetic test fixture',
+  version: '1',
+  sha256: 'a'.repeat(64),
+  uri: 'https://example.invalid/synthetic-fixture',
+  licenseId: 'CC0-1.0',
+  licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+  attribution: 'Synthetic test data; no external source.',
+  notice: 'Test only; not pack data.',
+  redistribution: 'Synthetic fixture may be copied inside tests.',
+  derivativeTerms: 'Not representative of any real dataset terms.',
+};
+const reviewer = { id: 'synthetic-reviewer', proficiency: 'proficient', languages: ['hi'] };
+const sourceRef = (rowId) => [{ sourceId: source.id, rowId }];
+const approved = { reviewers: [{ reviewerId: reviewer.id, decision: 'approve', reviewedAt: '2026-12-07T00:00:00Z' }] };
+
+function buildPack() {
+  return {
+    schemaVersion: 1,
+    id: 'hi-synthetic-test',
+    language: 'hi',
+    packVersion: '0.0.0-test',
+    sources: [source],
+    reviewers: [reviewer],
+    rankingPolicy: {
+      id: 'synthetic-rank',
+      version: '1',
+      scoreScale: '0..1',
+      candidatePrecedence: ['exact-alias', 'fuzzy-alias', 'rules'],
+      tieBreak: ['score-desc', 'candidate-nfc-lexical'],
+      aliasNormalization: 'ascii-lowercase',
+      autoCommit: { confidenceMetric: 'top1-score', targetPrecision: 0.95, threshold: null, calibrationSetId: null },
+    },
+    entries: [{
+      id: 'synthetic-train-entry',
+      native: 'प्रशिक्षण',
+      groupId: 'synthetic-training-group',
+      commonness: 'common',
+      provenance: sourceRef('train-row-1'),
+      review: structuredClone(approved),
+      aliases: [{
+        text: 'xtrain',
+        normalizedKey: 'xtrain',
+        naturalness: 'natural',
+        attestationCount: 2,
+        ambiguity: 'unambiguous',
+        provenance: sourceRef('train-row-1'),
+        review: structuredClone(approved),
+      }],
+    }],
+    rules: [],
+    notices: [],
+  };
+}
+
+function letters(index) {
+  let value = '';
+  let remaining = index;
+  do {
+    value = String.fromCharCode(97 + (remaining % 26)) + value;
+    remaining = Math.floor(remaining / 26) - 1;
+  } while (remaining >= 0);
+  return value;
+}
+
+function indicWord(prefix, index) {
+  const alphabet = [...'कखगघचछजझटठडढतथदधनपफबभमयरलवशषसह'];
+  let suffix = '';
+  let remaining = index;
+  do {
+    suffix = alphabet[remaining % alphabet.length] + suffix;
+    remaining = Math.floor(remaining / alphabet.length) - 1;
+  } while (remaining >= 0);
+  return `${prefix}${suffix}`;
+}
+
+function makeCase(id, slice, input, expected, extras = {}) {
+  return {
+    id,
+    slice,
+    input,
+    ...extras,
+    expected: { ...expected, review: structuredClone(approved) },
+    provenance: sourceRef(`review-${id}`),
+  };
+}
+
+function makeHoldout() {
+  const cases = [];
+  for (let index = 0; index < 1000; index += 1) {
+    cases.push(makeCase(`common-${index}`, 'common', `c${letters(index)}`, { kind: 'native', accepted: [indicWord('अ', index)] }));
+  }
+  for (let index = 0; index < 300; index += 1) {
+    cases.push(makeCase(`variant-${index}`, 'variant', `v${letters(index)}`, { kind: 'native', accepted: [indicWord('आ', index)] }));
+  }
+  for (let index = 0; index < 100; index += 1) {
+    const input = `m${letters(index)}`;
+    const codeInput = `q${letters(index)}`;
+    const text = `x ${input} \`${codeInput}\``;
+    const codeFrom = text.indexOf(codeInput);
+    const context = { lineId: `line-${index}`, text, protectedRanges: [{ from: codeFrom, to: codeFrom + codeInput.length, kind: 'code' }] };
+    cases.push(makeCase(`mixed-prose-${index}`, 'mixed', input, { kind: 'native', accepted: [indicWord('इ', index)] }, {
+      region: 'prose', context: { ...context, from: 2, to: 2 + input.length },
+    }));
+    cases.push(makeCase(`mixed-code-${index}`, 'mixed', codeInput, { kind: 'latin' }, {
+      region: 'code', context: { ...context, from: codeFrom, to: codeFrom + codeInput.length },
+    }));
+  }
+  for (let index = 0; index < 100; index += 1) {
+    const kinds = ['name', 'english', 'unknown'];
+    cases.push(makeCase(`literal-${index}`, 'literal', `l${letters(index)}`, { kind: 'latin' }, { literalKind: kinds[index % kinds.length] }));
+  }
+  return {
+    schemaVersion: 1,
+    id: 'hi-synthetic-holdout',
+    language: 'hi',
+    split: 'holdout',
+    frozenAt: '2026-12-07',
+    sources: [source],
+    reviewers: [reviewer],
+    cases,
+  };
+}
+
+function makeCalibration() {
+  return {
+    schemaVersion: 1,
+    id: 'hi-synthetic-calibration',
+    language: 'hi',
+    split: 'calibration',
+    sources: [source],
+    reviewers: [reviewer],
+    cases: [
+      makeCase('cal-native', 'common', 'calibrate', { kind: 'native', accepted: ['मापन'] }),
+      makeCase('cal-literal', 'literal', 'keepenglish', { kind: 'latin' }, { literalKind: 'english' }),
+    ],
+  };
+}
+
+test('pack compiler is deterministic and carries review and provenance into the asset', () => {
+  const pack = buildPack();
+  const first = compilePack(pack);
+  const second = compilePack({ ...pack, entries: [...pack.entries], sources: [...pack.sources] });
+  assert.equal(first.assetText, second.assetText);
+  assert.equal(first.manifestText, second.manifestText);
+  assert.equal(first.manifest.counts.entries, 1);
+  assert.equal(first.manifest.counts.aliases, 1);
+  assert.match(first.assetText, /synthetic-fixture/);
+  assert.match(first.noticeText, /CC0-1.0/);
+});
+
+test('pack compiler rejects unresolved reviewer disagreement and dangling provenance', () => {
+  const disagreement = buildPack();
+  disagreement.reviewers.push({ id: 'synthetic-reviewer-2', proficiency: 'proficient', languages: ['hi'] });
+  disagreement.entries[0].aliases[0].review.reviewers.push({ reviewerId: 'synthetic-reviewer-2', decision: 'dispute', reviewedAt: '2026-12-07T00:00:00Z' });
+  assert.throws(() => compilePack(disagreement), /without two-reviewer adjudication/);
+
+  const dangling = buildPack();
+  dangling.entries[0].aliases[0].provenance[0].sourceId = 'missing-source';
+  assert.throws(() => compilePack(dangling), /unknown source/);
+});
+
+test('ambiguous aliases require every reviewed native target in one ambiguity group', () => {
+  const pack = buildPack();
+  pack.entries[0].aliases[0].ambiguity = 'ambiguous';
+  pack.entries[0].aliases[0].ambiguityGroup = 'xtrain-group';
+  pack.entries.push({
+    id: 'synthetic-other-entry',
+    native: 'अन्य',
+    commonness: 'common',
+    provenance: sourceRef('train-row-2'),
+    review: structuredClone(approved),
+    aliases: [{
+      text: 'xtrain', normalizedKey: 'xtrain', naturalness: 'natural', ambiguity: 'ambiguous',
+      ambiguityGroup: 'xtrain-group', provenance: sourceRef('train-row-2'), review: structuredClone(approved),
+    }],
+  });
+  assert.equal(compilePack(pack).manifest.counts.ambiguousAliases, 2);
+
+  const incomplete = buildPack();
+  incomplete.entries[0].aliases[0].ambiguity = 'ambiguous';
+  incomplete.entries[0].aliases[0].ambiguityGroup = 'missing-target';
+  assert.throws(() => compilePack(incomplete), /without multiple reviewed native targets/);
+});
+
+test('freeze audit blocks overlap and binds the cleared corpus to deterministic counts', () => {
+  const pack = compilePack(buildPack()).pack;
+  const calibration = makeCalibration();
+  const holdout = makeHoldout();
+  const audit = auditOverlap(pack, calibration, holdout);
+  assert.equal(audit.passed, true);
+  assert.equal(freezeManifest(pack, calibration, holdout).counts.totalScoredCases, 1600);
+
+  const overlapping = structuredClone(holdout);
+  overlapping.cases[0].input = 'xtrain';
+  const failed = auditOverlap(pack, calibration, overlapping);
+  assert.equal(failed.passed, false);
+  assert.equal(JSON.stringify(failed).includes('xtrain'), false, 'audit examples identify rows without exposing token text');
+  assert.throws(() => freezeManifest(pack, calibration, overlapping), /overlap audit/);
+});
+
+test('holdout report separates top-k, correction, fallback and literal denominators', () => {
+  const pack = compilePack(buildPack()).pack;
+  const calibration = makeCalibration();
+  const holdout = makeHoldout();
+  const manifest = freezeManifest(pack, calibration, holdout);
+  const predictions = {
+    schemaVersion: 1,
+    corpusId: holdout.id,
+    rows: holdout.cases.map((item) => item.expected.kind === 'native'
+      ? { caseId: item.id, candidates: [{ text: item.expected.accepted[0], score: 0.99 }], automatic: { kind: 'native', text: item.expected.accepted[0] } }
+      : { caseId: item.id, candidates: [], automatic: { kind: 'latin', text: item.input } }),
+  };
+  const report = evaluateCorpus(holdout, manifest, predictions);
+  assert.deepEqual(report.slices.common.top1, { hits: 1000, denominator: 1000, rate: 1 });
+  assert.deepEqual(report.slices.variant.top5, { hits: 300, denominator: 300, rate: 1 });
+  assert.deepEqual(report.slices.mixed.correction, { hits: 100, denominator: 100, rate: 1 });
+  assert.deepEqual(report.slices.mixed.latinFallback, { hits: 100, denominator: 200, rate: 0.5 });
+  assert.deepEqual(report.slices.literal.literalPreservation, { hits: 100, denominator: 100, rate: 1 });
+  assert.deepEqual(report.slices.all.latinFallback, { hits: 200, denominator: 1600, rate: 0.125 });
+  assert.match(report.denominatorDefinitions.mixed, /annotated span/);
+});
+
+test('threshold calibration includes literal cases when measuring precision', () => {
+  const corpus = makeCalibration();
+  const report = calibrateThreshold(corpus, {
+    schemaVersion: 1,
+    corpusId: corpus.id,
+    rows: [
+      { caseId: 'cal-native', candidates: [{ text: 'मापन', score: 0.9 }] },
+      { caseId: 'cal-literal', candidates: [{ text: 'कीप', score: 0.8 }] },
+    ],
+  }, 0.95);
+  assert.equal(report.result.threshold, 0.9);
+  assert.equal(report.result.precision, 1);
+  assert.equal(report.result.coverage, 0.5);
+});
+
+test('batch evaluation assembles all four language reports without merging denominators', () => {
+  const languages = ['hi', 'mr', 'ta', 'bn'];
+  const reports = languages.map((language) => ({
+    language,
+    corpusId: `${language}-holdout`,
+    corpusSha256: 'b'.repeat(64),
+    rankingPolicy: { id: `${language}-rank`, version: '1' },
+    denominatorDefinitions: { top1: 'native target cases only' },
+    slices: { common: { top1: { hits: 1, denominator: 2, rate: 0.5 } } },
+  }));
+  const combined = combineEvaluationReports(reports);
+  assert.deepEqual(Object.keys(combined.languages), ['bn', 'hi', 'mr', 'ta']);
+  assert.deepEqual(combined.languages.mr.slices.common.top1, { hits: 1, denominator: 2, rate: 0.5 });
+  assert.throws(() => combineEvaluationReports(reports.slice(0, 3)), /missing evaluation report for/);
+});
