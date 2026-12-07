@@ -1,5 +1,5 @@
-import type { ChangeDesc, EditorState, Text, Transaction } from "@codemirror/state";
-import { StateEffect, StateField } from "./cm-state.ts";
+import type { ChangeDesc, EditorState, Text } from "@codemirror/state";
+import { StateEffect, StateField, Transaction } from "./cm-state.ts";
 import type { NativeLanguage, PluginSettings } from "../settings.ts";
 
 export interface EditorMode {
@@ -7,19 +7,19 @@ export interface EditorMode {
   readonly language: NativeLanguage;
 }
 
-interface RawRange {
+export interface SessionToken {
   readonly from: number;
   readonly to: number;
   readonly raw: string;
 }
 
-export interface SessionStamp extends RawRange {
+export interface SessionStamp extends SessionToken {
   readonly editor: symbol;
   readonly revision: number;
   readonly language: NativeLanguage;
 }
 
-export interface RecoveryRecord extends RawRange {
+export interface RecoveryRecord extends SessionToken {
   readonly converted: string;
   readonly cursor: number;
 }
@@ -27,8 +27,8 @@ export interface RecoveryRecord extends RawRange {
 type Phase =
   | { readonly phase: "EN" | "Ready" }
   | { readonly phase: "Paused"; readonly reason: string }
-  | { readonly phase: "Collecting"; readonly token: RawRange; readonly candidateId: string | null }
-  | { readonly phase: "Literal"; readonly token: RawRange };
+  | { readonly phase: "Collecting"; readonly token: SessionToken; readonly candidateId: string | null }
+  | { readonly phase: "Literal"; readonly token: SessionToken };
 
 type Session = Phase & {
   readonly mode: EditorMode;
@@ -79,6 +79,26 @@ export function sessionStamp(session: Session): SessionStamp | null {
   return { ...session.token, editor: session.editor, revision: session.revision, language: session.mode.language };
 }
 
+/** Expose only a document-backed token that may accept another fresh letter. */
+export function activeSessionToken(session: Session): SessionToken | null {
+  return session.phase === "Collecting" || session.phase === "Literal" ? session.token : null;
+}
+
+export function sessionAcceptsTypedInput(session: Session): boolean {
+  return session.mode.enabled && session.pauseReason === null &&
+    (session.phase === "Ready" || session.phase === "Collecting" || session.phase === "Literal");
+}
+
+export function sessionCanResumeComposition(session: Session): boolean {
+  return session.mode.enabled && session.pauseReason === "composition";
+}
+
+export function hasWordNeighbor(doc: Text, from: number, to = from): boolean {
+  const left = doc.sliceString(Math.max(0, from - 2), from);
+  const right = doc.sliceString(to, to + 2);
+  return /[\p{L}\p{M}\p{N}_]$/u.test(left) || /^[\p{L}\p{M}\p{N}_]/u.test(right);
+}
+
 function matches(session: Session, stamp: SessionStamp): boolean {
   return session.phase === "Collecting" &&
     session.editor === stamp.editor && session.revision === stamp.revision &&
@@ -101,7 +121,7 @@ function mapRange(range: { from: number; to: number }, changes: ChangeDesc) {
   return { from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) };
 }
 
-function replacedToken(tr: Transaction, token: RawRange, record: RecoveryRecord): boolean {
+function replacedToken(tr: Transaction, token: SessionToken, record: RecoveryRecord): boolean {
   let replaced = false;
   tr.changes.iterChangedRanges((from, to, fromNew, toNew) => {
     if (from === token.from && to >= token.to && fromNew === record.from && toNew >= record.to) {
@@ -111,28 +131,22 @@ function replacedToken(tr: Transaction, token: RawRange, record: RecoveryRecord)
   return replaced && exactText(tr.newDoc, record.from, record.to, record.converted);
 }
 
-function wordNeighbor(doc: Text, from: number, to = from): boolean {
-  const left = doc.sliceString(Math.max(0, from - 2), from);
-  const right = doc.sliceString(to, to + 2);
-  return /[\p{L}\p{M}\p{N}_]$/u.test(left) || /^[\p{L}\p{M}\p{N}_]/u.test(right);
-}
-
 type OwnedInput = "letter" | "backspace";
 
-function updateToken(tr: Transaction, existing: RawRange | null, input: OwnedInput | undefined): RawRange | null {
+function updateToken(tr: Transaction, existing: SessionToken | null, input: OwnedInput | undefined): SessionToken | null {
   const cursor = tr.newSelection.main.head;
   if (input && tr.startState.selection.ranges.length === 1 && tr.startState.selection.main.empty) {
     const oldCursor = tr.startState.selection.main.head;
-    let token: RawRange | null = null;
+    let token: SessionToken | null = null;
     let count = 0;
     tr.changes.iterChanges((from, to, fromNew, toNew, inserted) => {
       count += 1;
       if (input === "letter" && from === to && from === oldCursor && cursor === toNew) {
         const letters = inserted.toString();
-        if (!letters || /[^A-Za-z]/.test(letters)) return;
+        if (!/^[A-Za-z]$/.test(letters)) return;
         if (existing && from === existing.to) {
           token = { from: existing.from, to: toNew, raw: existing.raw + letters };
-        } else if (!existing && !wordNeighbor(tr.startState.doc, from)) {
+        } else if (!existing && !hasWordNeighbor(tr.startState.doc, from)) {
           token = { from: fromNew, to: toNew, raw: letters };
         }
       }
@@ -145,7 +159,7 @@ function updateToken(tr: Transaction, existing: RawRange | null, input: OwnedInp
   }
   if (!existing) return null;
   const mapped = mapRange(existing, tr.changes);
-  if (!mapped || cursor !== mapped.to || wordNeighbor(tr.newDoc, mapped.from, mapped.to)) return null;
+  if (!mapped || cursor !== mapped.to || hasWordNeighbor(tr.newDoc, mapped.from, mapped.to)) return null;
   return exactText(tr.newDoc, mapped.from, mapped.to, existing.raw) ? { ...existing, ...mapped } : null;
 }
 
@@ -162,7 +176,8 @@ export function createSessionField(
     update(previous, tr) {
       const file = fileOf(tr.startState);
       let session = previous;
-      let cancel = file !== previous.file || tr.isUserEvent("undo") || tr.isUserEvent("redo");
+      let cancel = file !== previous.file || tr.isUserEvent("undo") || tr.isUserEvent("redo") ||
+        tr.annotation(Transaction.userEvent) === "input.type.compose";
       if (file !== previous.file) {
         session = { ...session, file, mode: modeForFileChange(), pauseReason: null };
       }
@@ -175,8 +190,13 @@ export function createSessionField(
           cancel = true;
         }
         if (effect.is(pauseSession) && effect.value !== session.pauseReason) {
-          session = { ...session, pauseReason: effect.value };
-          cancel = true;
+          if (effect.value === null) {
+            // Clearing a pause resumes fresh input in the same transaction.
+            session = idle({ ...session, pauseReason: null });
+          } else {
+            session = { ...session, pauseReason: effect.value };
+            cancel = true;
+          }
         }
         if (effect.is(sessionInput)) input = effect.value;
       }

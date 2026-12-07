@@ -1,8 +1,9 @@
 import type { EditorState } from "@codemirror/state";
-import { EditorView, ViewPlugin } from "@codemirror/view";
+import { EditorView, ViewPlugin } from "./cm-view.ts";
 import { markdownContextField } from "./context.ts";
 import type { PluginSettings } from "../settings.ts";
 import { editorSettingsChanged, editorSettingsExtension } from "./editor-settings.ts";
+import { typedInputExtension } from "./input-handler.ts";
 import { allowedMode, cancelSession, createSessionField, defaultMode, setEditorMode, type EditorMode } from "./session-field.ts";
 
 type SessionView = Pick<EditorView, "state" | "dispatch">;
@@ -33,6 +34,7 @@ export class EditorSessions {
       editorSettingsExtension(() => this.settings),
       this.field,
       markdownContextField,
+      typedInputExtension(this.field),
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
       ViewPlugin.define((view) => ({ destroy: this.register(view) })),
     ];
