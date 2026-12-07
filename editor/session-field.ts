@@ -30,6 +30,7 @@ interface CandidateSnapshot {
   readonly candidates: readonly Candidate[];
   readonly candidateId: string | null;
   readonly candidateChoiceExplicit: boolean;
+  readonly activeCandidateIndex: number | null;
   readonly autoCommitCandidateId: string | null;
 }
 
@@ -47,6 +48,7 @@ export type SessionState = Phase & {
   readonly revision: number;
   readonly pauseReason: string | null;
   readonly literalNext: boolean;
+  readonly manualPopup: boolean;
   readonly recovery: RecoveryRecord | null;
 };
 type Session = SessionState;
@@ -60,6 +62,8 @@ export const keepLiteral = StateEffect.define<SessionStamp>();
 export const keepNextLiteral = StateEffect.define<null>();
 export const restoreLiteral = StateEffect.define<RecoveryRecord>();
 export const selectCandidate = StateEffect.define<{ stamp: SessionStamp; id: string | null }>();
+export const selectCandidateRow = StateEffect.define<{ stamp: SessionStamp; index: number | null }>();
+export const openCandidatePopup = StateEffect.define<SessionStamp>();
 export const deferPeriod = StateEffect.define<SessionStamp>();
 // Recovery coordinates describe the document after the conversion transaction.
 export const recordConversion = StateEffect.define<{ stamp: SessionStamp; record: RecoveryRecord }>();
@@ -81,7 +85,7 @@ export function tokenLength(raw: string): number {
 function idle(session: SessionState): SessionState {
   // Build from common fields so dropped tokens and candidate IDs are released.
   const { mode, editor, file, revision, pauseReason, literalNext, recovery } = session;
-  const common = { mode, editor, file, revision, pauseReason, literalNext, recovery };
+  const common = { mode, editor, file, revision, pauseReason, literalNext, manualPopup: false, recovery };
   if (!mode.enabled) return { ...common, phase: "EN" };
   if (pauseReason !== null) return { ...common, phase: "Paused", reason: pauseReason };
   return { ...common, phase: "Ready" };
@@ -240,16 +244,28 @@ export function createSessionField(
       const assessment = engine.assessConfidence(language, values);
       const top = values.find((candidate) => candidate.id === assessment.topCandidateId);
       const automaticId = assessment.canAutoCommit && top && values[0]?.id === top.id ? top.id : null;
-      return { candidates: values, candidateId: null, candidateChoiceExplicit: false, autoCommitCandidateId: automaticId };
+      return {
+        candidates: values,
+        candidateId: null,
+        candidateChoiceExplicit: false,
+        activeCandidateIndex: null,
+        autoCommitCandidateId: automaticId,
+      };
     } catch {
-      return { candidates: [], candidateId: null, candidateChoiceExplicit: false, autoCommitCandidateId: null };
+      return {
+        candidates: [],
+        candidateId: null,
+        candidateChoiceExplicit: false,
+        activeCandidateIndex: null,
+        autoCommitCandidateId: null,
+      };
     }
   }
 
   return StateField.define<SessionState>({
     create: (state) => idle({
       phase: "EN", mode: initialMode(), editor: Symbol(), file: fileOf(state),
-      revision: 0, pauseReason: null, literalNext: false, recovery: null,
+      revision: 0, pauseReason: null, literalNext: false, manualPopup: false, recovery: null,
     }),
     update(previous, tr) {
       const file = fileOf(tr.startState);
@@ -323,6 +339,9 @@ export function createSessionField(
         // A pending period has one legal continuation: a validated commit. Any other
         // document or selection change resolves it as literal text without guessing.
         for (const effect of tr.effects) {
+          if (effect.is(keepLiteral) && matches(session, effect.value)) {
+            return { ...idle({ ...session, revision: session.revision + 1 }), phase: "Literal", token: session.token };
+          }
           if (effect.is(recordConversion) && tr.docChanged && matches(session, effect.value.stamp)) {
             const record = effect.value.record;
             if (record.raw === effect.value.stamp.raw && record.cursor === cursor && cursor >= record.to &&
@@ -341,7 +360,29 @@ export function createSessionField(
           if (effect.is(keepNextLiteral)) return { ...session, literalNext: true };
           if (effect.is(selectCandidate) && matches(session, effect.value.stamp) &&
               (effect.value.id === null || session.candidates.some((candidate) => candidate.id === effect.value.id))) {
-            return { ...session, candidateId: effect.value.id, candidateChoiceExplicit: effect.value.id !== null };
+            const index = effect.value.id === null
+              ? null
+              : session.candidates.findIndex((candidate) => candidate.id === effect.value.id);
+            return {
+              ...session,
+              candidateId: effect.value.id,
+              candidateChoiceExplicit: effect.value.id !== null,
+              activeCandidateIndex: index !== null && index >= 0 ? index : null,
+            };
+          }
+          if (effect.is(selectCandidateRow) && matches(session, effect.value.stamp) &&
+              (effect.value.index === null || (effect.value.index >= 0 && effect.value.index <= session.candidates.length))) {
+            const index = effect.value.index;
+            const candidate = index === null || index === session.candidates.length ? null : session.candidates[index];
+            return {
+              ...session,
+              candidateId: candidate?.id ?? null,
+              candidateChoiceExplicit: candidate !== null,
+              activeCandidateIndex: index,
+            };
+          }
+          if (effect.is(openCandidatePopup) && matches(session, effect.value)) {
+            return { ...session, manualPopup: true };
           }
         }
         return session;
@@ -392,7 +433,31 @@ export function createSessionField(
         }
         if (effect.is(selectCandidate) && matches(session, effect.value.stamp) && session.phase === "Collecting" &&
             (effect.value.id === null || session.candidates.some((candidate) => candidate.id === effect.value.id))) {
-          session = { ...session, candidateId: effect.value.id, candidateChoiceExplicit: effect.value.id !== null };
+          const index: number | null = effect.value.id === null
+            ? null
+            : session.candidates.findIndex((candidate) => candidate.id === effect.value.id);
+          session = {
+            ...session,
+            candidateId: effect.value.id,
+            candidateChoiceExplicit: effect.value.id !== null,
+            activeCandidateIndex: index !== null && index >= 0 ? index : null,
+          };
+        }
+        if (effect.is(selectCandidateRow) && matches(session, effect.value.stamp) && session.phase === "Collecting" &&
+            (effect.value.index === null || (effect.value.index >= 0 && effect.value.index <= session.candidates.length))) {
+          const index: number | null = effect.value.index;
+          const candidate: Candidate | null = index === null || index === session.candidates.length
+            ? null
+            : session.candidates[index];
+          session = {
+            ...session,
+            candidateId: candidate?.id ?? null,
+            candidateChoiceExplicit: candidate !== null,
+            activeCandidateIndex: index,
+          };
+        }
+        if (effect.is(openCandidatePopup) && matches(session, effect.value)) {
+          session = { ...session, manualPopup: true };
         }
       }
       return session;

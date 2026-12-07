@@ -262,6 +262,12 @@ export class InputOwnership {
     if (this.destroyed || this.phase === "composing" || this.view.composing || event?.isComposing || event?.keyCode === 229) return false;
     const session = this.view.state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "Literal" && session.phase !== "ProvisionalPeriod")) return false;
+    if ((session.phase === "Collecting" || session.phase === "ProvisionalPeriod") &&
+        session.activeCandidateIndex === session.candidates.length) {
+      const stamp = sessionStamp(session);
+      if (stamp) this.view.dispatch({ effects: keepLiteral.of(stamp) });
+      return false;
+    }
     if (session.phase === "Literal") {
       cancelLiveSession(this.view, this.field);
       return false;
@@ -295,7 +301,14 @@ export class InputOwnership {
     if (this.destroyed || this.phase === "composing" || this.view.composing) return false;
     const session = this.view.state.field(this.field, false);
     if (!session || (session.phase !== "Collecting" && session.phase !== "ProvisionalPeriod")) return false;
-    if (settingsFromState(this.view.state).candidatePopup) {
+    const popupVisible = settingsFromState(this.view.state).candidatePopup || session.manualPopup;
+    if (popupVisible) {
+      if (session.activeCandidateIndex === session.candidates.length) {
+        const stamp = sessionStamp(session);
+        if (!stamp) return false;
+        this.view.dispatch({ effects: keepLiteral.of(stamp) });
+        return true;
+      }
       if (!session.candidateChoiceExplicit || !selectedCandidate(session)) return false;
       const stamp = sessionStamp(session);
       return stamp !== null && commitExplicitCandidate(this.view, this.field, session.candidateId!, stamp);

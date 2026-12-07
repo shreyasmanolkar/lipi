@@ -6,7 +6,8 @@ import type { LocalEngine } from "../engine/types.ts";
 import { createLocalEngine } from "../engine/local-engine.ts";
 import { editorSettingsChanged, editorSettingsExtension } from "./editor-settings.ts";
 import { typedInputExtension } from "./input-handler.ts";
-import { canRevertLastConversion, cancelLiveSession, revertLastConversion } from "./commit-builder.ts";
+import { canRevertLastConversion, revertLastConversion } from "./commit-builder.ts";
+import { candidateTooltipExtension } from "./candidate-tooltip.ts";
 import {
   allowedMode,
   cancelSession,
@@ -14,6 +15,7 @@ import {
   defaultMode,
   keepLiteral,
   keepNextLiteral,
+  openCandidatePopup,
   sessionStamp,
   setEditorMode,
   type EditorMode,
@@ -47,6 +49,7 @@ export class EditorSessions {
       editorSettingsExtension(() => this.settings),
       this.field,
       markdownContextField,
+      candidateTooltipExtension(this.field),
       typedInputExtension(this.field, engine),
       EditorView.focusChangeEffect.of((_state, focusing) => focusing ? null : cancelSession.of(null)),
       ViewPlugin.define((view) => ({ destroy: this.register(view) })),
@@ -79,13 +82,23 @@ export class EditorSessions {
     const view = this.activeSessionView();
     const session = view?.state.field(this.field, false);
     if (!view || !session) return false;
-    if (session.phase === "ProvisionalPeriod") {
-      cancelLiveSession(view, this.field);
-      return true;
-    }
     const stamp = sessionStamp(session);
-    if (!stamp || session.phase !== "Collecting") return false;
+    if (!stamp) return false;
     view.dispatch({ effects: keepLiteral.of(stamp) });
+    return true;
+  }
+
+  canOpenCandidatesActive(): boolean {
+    const session = this.activeSessionView()?.state.field(this.field, false);
+    return session?.phase === "Collecting" || session?.phase === "ProvisionalPeriod";
+  }
+
+  openCandidatesActive(): boolean {
+    const view = this.activeSessionView();
+    const session = view?.state.field(this.field, false);
+    const stamp = session ? sessionStamp(session) : null;
+    if (!view || !stamp) return false;
+    view.dispatch({ effects: openCandidatePopup.of(stamp) });
     return true;
   }
 
