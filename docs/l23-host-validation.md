@@ -34,4 +34,4 @@ Record the visible line and caret result, each Undo/Redo result, and any host/pl
 3. Disable Lipi while the editor is open and while a composition is settling. Continue typing, navigate, and use host Undo/Redo. Re-enable the plugin and repeat. Confirm no duplicate handler, delayed conversion, or raw-text loss occurs.
 4. Repeat the unload sequence after restarting Obsidian. Record whether the editor was in Source or Live Preview and whether a split or popout was open.
 
-Physical mobile IME sequencing and the platform matrix remain L24 device checks. Record those results in the L24 matrix rather than treating desktop composition events as device evidence.
+Physical mobile IME sequencing and the platform matrix remain L24 device checks. Record those results in the [L24 matrix](l24-host-device-matrix.md) rather than treating desktop composition events as device evidence.
