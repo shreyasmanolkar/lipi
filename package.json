@@ -19,6 +19,7 @@
     "pack:check-l17": "node scripts/packs/check-l17-pack.mjs",
     "pack:check-l18": "node scripts/packs/check-l18-pack.mjs",
     "pack:freeze": "node scripts/packs/freeze.mjs",
+    "pack:predict-holdout": "node --experimental-strip-types scripts/packs/predict-holdout.mjs",
     "pack:freeze-validation": "node scripts/packs/freeze-validation.mjs",
     "pack:predict-validation": "node --experimental-strip-types scripts/packs/predict-validation.mjs",
     "pack:calibrate": "node scripts/packs/calibrate.mjs",

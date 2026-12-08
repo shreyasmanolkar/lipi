@@ -1,4 +1,5 @@
 import { builtinModules } from "node:module";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -10,6 +11,7 @@ const manifest = await readJson("manifest.json");
 const versions = await readJson("versions.json");
 const packLanguages = ["hi", "mr", "ta", "bn"];
 const bundledPacks = [];
+const bundledPackMetadata = [];
 const bundledNotices = {};
 const bundledPackBytes = new Map();
 const bundledNoticeBytes = new Map();
@@ -38,6 +40,12 @@ for (const language of packLanguages) {
   bundledPackIds.add(pack.id);
   bundledRankingPolicies.add(policyKey);
   bundledPacks.push(pack);
+  bundledPackMetadata.push({
+    language,
+    id: pack.id,
+    version: pack.packVersion,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
   bundledPackBytes.set(language, bytes.byteLength);
   bundledNotices[language] = notice.toString("utf8");
   bundledNoticeBytes.set(language, notice.byteLength);
@@ -163,6 +171,7 @@ function auditBundle(result) {
     pluginVersion: manifest.version,
     minimumAppVersion: manifest.minAppVersion,
     bundledLanguages: bundledPacks.map((pack) => pack.language),
+    bundledPacks: bundledPackMetadata,
     packAssetBytes: [...bundledPackBytes.values()].reduce((sum, size) => sum + size, 0),
     packNoticeBytes: [...bundledNoticeBytes.values()].reduce((sum, size) => sum + size, 0),
     mainJsBytes,
