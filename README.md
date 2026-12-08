@@ -13,7 +13,7 @@ Phonetic Typing is an offline-first phonetic typing plugin for [Obsidian](https:
 - Use local exact overrides, alternate spellings, literal-word exceptions, and bounded phonetic rules from the settings tab. These entries remain in ordinary plugin data and may be copied by vault sync.
 - Leave protected Markdown, code, links, identifiers, and native IME composition to the editor unchanged.
 
-The planned language profiles are separate Hindi and Marathi profiles, Tamil, and Bengali. None is release-supported until its licensed pack and independent quality review pass. Mobile controls exist in the code, but physical keyboard, IME, accessibility, and host compatibility checks remain open. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision.
+The planned language profiles are separate Hindi and Marathi profiles, Tamil, and Bengali. None is release-supported until its licensed pack and independent quality review pass. Mobile controls exist in the code, but physical keyboard, IME, accessibility, and host compatibility checks remain open. A fail-closed speech capture path is under development, but no Obsidian host/provider combination is supported until the L32 runtime and privacy checks pass. Cloud suggestions are deferred and require a separate scope decision.
 
 ## Project plans
 

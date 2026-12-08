@@ -13,6 +13,7 @@ import { PhoneticTypingSettingsTab } from "./ui/settings-tab.ts";
 import { LANGUAGE_NAMES } from "./ui/editor-indicator.ts";
 import { BUNDLED_PACKS } from "./engine/bundled-packs.ts";
 import { createManagedLocalEngine, type ManagedLocalEngine } from "./engine/pack-runtime.ts";
+import { SpeechCapturePanel } from "./speech/capture-panel.ts";
 
 export default class PhoneticTypingPlugin extends Plugin {
   settings: PluginSettings = createDefaultSettings();
@@ -20,6 +21,7 @@ export default class PhoneticTypingPlugin extends Plugin {
   recoveryDescription = "";
   private recoveryData: unknown;
   private editorSessions?: EditorSessions;
+  private speechCapture?: SpeechCapturePanel;
   private settingsTab?: PhoneticTypingSettingsTab;
   private packEngine?: ManagedLocalEngine;
   private unsubscribePackStatus?: () => void;
@@ -80,6 +82,8 @@ export default class PhoneticTypingPlugin extends Plugin {
         return view?.getMode() === "source" && view.file ? view.editor : null;
       },
     }, apiVersion, this.packEngine, Platform.isMobile);
+    this.speechCapture = new SpeechCapturePanel(this.editorSessions);
+    this.editorSessions.setOnSpeechTargetInvalidated((view) => this.speechCapture?.onEditorUpdate(view));
     this.registerEditorExtension(this.editorSessions.extension);
 
     this.addRibbonControls();
@@ -161,8 +165,24 @@ export default class PhoneticTypingPlugin extends Plugin {
         return this.editorSessions?.openCandidatesActive() ?? false;
       },
     });
+    this.addCommand({
+      id: "start-speech-capture",
+      name: "Start speech capture (on-device)",
+      checkCallback: (checking) => this.runActiveCommand(checking,
+        () => this.editorSessions?.canCaptureSpeechActive() ?? false,
+        () => {
+          const target = this.editorSessions?.captureSpeechTarget();
+          if (!target) {
+            new Notice("Speech capture needs an editable caret in ordinary Markdown prose.");
+            return false;
+          }
+          this.speechCapture?.open(target);
+          return true;
+        }),
+    });
     const syncEditorFiles = () => {
       this.editorSessions?.syncFiles();
+      this.speechCapture?.cancelForOwnerChange();
       this.refreshStatusPill();
     };
     this.registerEvent(this.app.workspace.on("file-open", syncEditorFiles));
@@ -215,6 +235,8 @@ export default class PhoneticTypingPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.speechCapture?.dispose();
+    this.speechCapture = undefined;
     this.editorSessions?.dispose();
     this.editorSessions = undefined;
     this.unsubscribePackStatus?.();

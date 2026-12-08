@@ -228,6 +228,94 @@
   white-space: pre;
 }
 
+.lipi-speech-overlay {
+	position: fixed;
+	z-index: 10000;
+	top: max(1rem, env(safe-area-inset-top));
+	right: max(1rem, env(safe-area-inset-right));
+	box-sizing: border-box;
+	width: min(28rem, calc(100vw - 2rem));
+	max-height: calc(100vh - 2rem);
+	overflow: auto;
+	padding: 1rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-m, 8px);
+	background: var(--background-primary, #fff);
+	color: var(--text-normal, #161616);
+	box-shadow: var(--shadow-s, 0 4px 16px rgb(0 0 0 / 18%));
+	font: var(--font-ui-medium, 1rem / 1.4 sans-serif);
+}
+
+.lipi-speech-overlay h2 {
+	margin: 0 0 0.65rem;
+	font-size: 1.1em;
+}
+
+.lipi-speech-capability,
+.lipi-speech-network,
+.lipi-speech-privacy,
+.lipi-speech-status,
+.lipi-speech-interim {
+	margin: 0.55rem 0;
+	overflow-wrap: anywhere;
+}
+
+.lipi-speech-capability,
+.lipi-speech-network,
+.lipi-speech-privacy {
+	color: var(--text-muted, #555);
+}
+
+.lipi-speech-consent {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.55rem;
+	margin-block: 0.85rem;
+}
+
+.lipi-speech-consent input {
+	flex: 0 0 auto;
+	min-width: 20px;
+	min-height: 20px;
+}
+
+.lipi-speech-interim {
+	min-height: 2.5rem;
+	padding: 0.6rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-s, 4px);
+	background: var(--background-secondary, #f4f4f4);
+	white-space: pre-wrap;
+}
+
+.lipi-speech-controls {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-block-start: 0.75rem;
+}
+
+.lipi-speech-controls button {
+	min-height: 44px;
+	padding: 0.45rem 0.75rem;
+	border: 1px solid var(--background-modifier-border, #767676);
+	border-radius: var(--radius-s, 4px);
+	background: var(--background-primary, #fff);
+	color: var(--text-normal, #161616);
+	font: inherit;
+}
+
+.lipi-speech-controls button:focus-visible,
+.lipi-speech-consent input:focus-visible {
+	outline: 2px solid var(--interactive-accent, currentColor);
+	outline-offset: 2px;
+}
+
+.lipi-speech-controls button:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
 .lipi-user-dictionary-example pre {
   max-height: 20rem;
   overflow: auto;
