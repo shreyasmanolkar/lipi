@@ -1,7 +1,9 @@
 import { StreamLanguage } from "@codemirror/language";
-import { EditorState, Transaction } from "@codemirror/state";
+import { Compartment, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { candidateTooltipExtension, chooseCandidateRow, requestCandidatePopup } from "../editor/candidate-tooltip.ts";
+import { candidateTooltipExtension, requestCandidatePopup } from "../editor/candidate-tooltip.ts";
+import { history, redo, undo } from "@codemirror/commands";
+import { EditorSessions } from "../editor/phonetic-typing-view.ts";
 import { markdownContextField } from "../editor/context.ts";
 import { editorSettingsExtension } from "../editor/editor-settings.ts";
 import { createSessionField, sessionInput } from "../editor/session-field.ts";
@@ -69,6 +71,68 @@ function report(results: Record<string, boolean | string | number>) {
   const node = document.querySelector<HTMLElement>("#results")!;
   node.textContent = `${passed ? "PASS" : "FAIL"}\n${JSON.stringify(results, null, 2)}`;
   node.dataset.passed = String(passed);
+}
+
+async function checkTransactionLifecycle(parent: HTMLElement) {
+  const sessions = new EditorSessions(
+    { ...settings, newPaneMode: "native" },
+    { editorOf: () => null, fileOf: () => null, activeEditor: () => null },
+    "",
+    makeEngine(),
+  );
+  const extension = new Compartment();
+  let updates = 0;
+  const view = new EditorView({
+    parent,
+    extensions: [language, history(), extension.of(sessions.extension),
+      EditorView.updateListener.of(() => { updates += 1; })],
+  });
+  const other = new EditorView({ parent });
+  const session = () => view.state.field(sessions.field);
+  const text = () => view.state.doc.toString();
+  try {
+    view.focus();
+    const insert = () => view.state.update({
+      changes: { from: 0, insert: "a" },
+      selection: { anchor: 1 },
+      annotations: Transaction.userEvent.of("input.type"),
+    });
+    const owned = view.state.facet(EditorView.inputHandler).some((handler) => handler(view, 0, 0, "a", insert));
+    const collected = owned && session().phase === "Collecting";
+    other.focus();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const focusCancelsOnlySession = collected && other.hasFocus && session().phase === "Ready" && text() === "a";
+
+    view.focus();
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const paused = session().pauseReason === "composition";
+    const composed = "e\u0301 👩🏽‍💻 ক্\u200dষ";
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    view.dispatch({
+      changes: { from: 0, to: 1, insert: composed },
+      selection: { anchor: composed.length },
+      annotations: Transaction.userEvent.of("input.type.compose"),
+    });
+    const compositionStaysExact = paused && text() === composed &&
+      view.state.selection.main.head === composed.length && session().phase === "Paused";
+
+    sessions.dispose();
+    view.dispatch({ effects: extension.reconfigure([]) });
+    const afterUnload = updates;
+    await Promise.resolve();
+    const unloadedCompositionCannotDispatch = updates === afterUnload &&
+      !view.state.field(sessions.field, false) && text() === composed;
+    const undoWorked = undo(view);
+    const textAfterUndo = text();
+    const redoWorked = redo(view);
+    const textAfterRedo = text();
+    const historyWorksAfterUnload = undoWorked && textAfterUndo === "" && redoWorked && textAfterRedo === composed;
+    return { focusCancelsOnlySession, compositionStaysExact, unloadedCompositionCannotDispatch, historyWorksAfterUnload };
+  } finally {
+    sessions.dispose();
+    view.destroy();
+    other.destroy();
+  }
 }
 
 async function run() {
@@ -143,7 +207,11 @@ async function run() {
   const touchScrollDoesNotSelect = detached.view.state.doc.toString() === "namaste";
   const detachedSessionStayedIndependent = detached.view.state.doc.toString() === "namaste" &&
     main.view.state.doc.toString() !== detached.view.state.doc.toString();
+  main.view.destroy();
+  detached.view.destroy();
+  const lifecycle = await checkTransactionLifecycle(document.querySelector<HTMLElement>("#editor-main")!);
   report({
+    ...lifecycle,
     manualOpenWhenAutomaticPopupDisabled: openedManually,
     manualOpenWorksInDetachedEditor: detachedOpenedManually,
     listboxAndOptionsRendered: Boolean(listbox && options.length === candidateValues.length + 1),
@@ -159,9 +227,6 @@ async function run() {
     touchScrollDoesNotSelectCandidate: touchScrollDoesNotSelect,
     detachedEditorSessionRemainsIndependent: detachedSessionStayedIndependent,
   });
-
-  main.view.destroy();
-  detached.view.destroy();
 }
 
 void run().catch((error: unknown) => {
