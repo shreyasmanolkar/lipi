@@ -8,7 +8,7 @@ The engine previously built every registered pack index synchronously, had no pa
 
 ## Decision
 
-The standard build embeds each staged `languages/<id>/pack.json` and generated `NOTICE.txt` into `main.js`; the installation has no pack fetch or sidecar-resource dependency. Runtime validation and index creation happen after a pane selects a language. Validation and index builders process bounded item counts on scheduled tasks. Each view owns its active pack request; switching language, destroying the last owner or unloading invalidates unfinished work. Input handlers delegate while the pack is preparing or unavailable, which leaves warm-up text in Latin and never revisits it after readiness.
+The standard build embeds each staged `languages/<id>/pack.json` and generated `NOTICE.txt` into `main.js`; the installation has no pack fetch or sidecar-resource dependency. Runtime validation and index creation happen after a pane selects a language. Validation and index builders process bounded item counts on scheduled tasks. Each view owns its active pack request; switching language, destroying the last owner or unloading invalidates unfinished work. Without matching local user data, input handlers delegate while the pack is preparing or unavailable, which leaves warm-up text in Latin and never revisits it after readiness. L29 adds the local-data exception.
 
 The bundle audit also emits each included pack's language, ID, version, and asset SHA-256. This lets an offline holdout report be matched to the pack bytes that were included in the release build.
 
@@ -24,7 +24,7 @@ After three consecutive lookup budget overruns, the local engine disables fuzzy 
 
 Pack work is lazy and only uses the language active in an owning editor or the isolated settings practice field. The active pack's validation and index work yields between bounded chunks, and work without a live owner is discarded. Repeated overruns reduce candidate recall for that pack instance while preserving exact lookup and rules.
 
-No cleared Hindi, Marathi, Tamil or Bengali release assets exist in the repository because L13/L17/L18 data review gates are still open. Consequently, the build currently embeds zero packs and reports all four languages Latin-only. Installed offline first-use, real artifact size, physical-device behavior and Obsidian host fault/unload evidence remain outstanding; this note does not close L22.
+No cleared Hindi, Marathi, Tamil or Bengali release assets exist in the repository because L13/L17/L18 data review gates are still open. Consequently, the build currently embeds zero packs and reports bundled candidates unavailable for all four languages. L29 adds local user overrides and rules that remain usable without those packs. Installed offline first-use, real artifact size, physical-device behavior and Obsidian host fault/unload evidence remain outstanding; this note does not close L22.
 
 ## Verification
 
