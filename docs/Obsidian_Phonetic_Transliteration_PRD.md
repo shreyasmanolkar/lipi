@@ -59,7 +59,7 @@ Phase 1 MUST ship all four language profiles; the implementation order is Hindi/
 
 Cloud candidate lookup is deferred beyond the core roadmap. Evaluate it separately after the offline engine meets its accuracy, latency and compatibility gates. Phase 2 can ship independently.
 
-Phase 2 “global phonetic scripts” is a framework commitment, not an all-language launch claim. Initial separate pilots: Russian phonetic Cyrillic and Japanese romaji-to-kana. Kana-to-kanji prediction, Chinese pinyin-to-Hanzi, Arabic/Persian/Urdu ranking and RTL UI need separate language-quality and interaction work. Script conversion alone does not qualify a pack for advertised predictive support.
+Phase 2 “global phonetic scripts” is a framework commitment, not an all-language launch claim. Initial separate pilots: Russian phonetic Cyrillic and Japanese romaji-to-kana. Kana-to-kanji prediction, Chinese pinyin-to-Hanzi, Arabic/Persian/Urdu ranking and RTL UI need separate language-quality and interaction work. Script conversion alone does not qualify a pack for advertised predictive support. The [L31 pilot protocol](global-phonetic-pilots.md) records the proposed corpus, script, punctuation, and editor-interaction gates; it is not a support claim.
 
 ### 2.2 Planning estimate and sequencing
 
