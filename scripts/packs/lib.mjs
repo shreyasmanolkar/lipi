@@ -1336,9 +1336,15 @@ export function evaluateValidationCorpus(packInput, corpusInput, manifest, predi
   const overlapAudit = auditValidationOverlap(pack, corpus);
   if (!overlapAudit.passed) fail('validation corpus overlaps the current training pack');
   const predictions = validatePredictionFile(predictionInput, corpus, { expectedPack: predictionPackMetadata(pack) });
+  const confidencePolicy = {
+    metric: pack.rankingPolicy.autoCommit.confidenceMetric,
+    targetPrecision: pack.rankingPolicy.autoCommit.targetPrecision,
+    threshold: pack.rankingPolicy.autoCommit.threshold,
+    calibrationSetId: pack.rankingPolicy.autoCommit.calibrationSetId,
+  };
   const slices = {};
-  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions);
-  slices.all = scoreSlice(corpus.cases, predictions);
+  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions, confidencePolicy);
+  slices.all = scoreSlice(corpus.cases, predictions, confidencePolicy);
   const targets = {
     commonTop1: { target: 0.9, actual: slices.common.top1.rate },
     commonTop5: { target: 0.98, actual: slices.common.top5.rate },
@@ -1355,6 +1361,7 @@ export function evaluateValidationCorpus(packInput, corpusInput, manifest, predi
     packVersion: pack.packVersion,
     packSha256: packDigest,
     rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    confidencePolicy,
     finalHoldoutSignOff: false,
     targetAssessment: { targets, allTargetsPassed: Object.values(targets).every((target) => target.passed) },
     denominatorDefinitions: {
