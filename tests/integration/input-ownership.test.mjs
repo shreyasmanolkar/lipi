@@ -6,6 +6,7 @@ import { history, redo, undo } from "@codemirror/commands";
 import { showTooltip } from "../../editor/cm-view.ts";
 import { InputOwnership } from "../../editor/input-handler.ts";
 import { createManagedLocalEngine } from "../../engine/pack-runtime.ts";
+import { createEmptyUserDictionary, normalizeUserDictionary } from "../../engine/user-dictionary.ts";
 import { markdownContextField } from "../../editor/context.ts";
 import {
   activeSessionToken,
@@ -70,6 +71,36 @@ function editor(doc = "", selection = { anchor: doc.length }, hostApiVersion = "
     destroy() { owner.destroy(); },
   };
 }
+
+test("managed user overrides own typing and commits offline before a bundled pack is ready", () => {
+  const engine = createManagedLocalEngine([]);
+  engine.setUserDictionary(normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [{ id: "offline-greeting", language: "hi", raw: "namaste", native: "नमस्ते" }],
+  }));
+  const view = editor("", { anchor: 0 }, "", false, engine);
+  assert.equal(engine.status("hi").status, "unavailable");
+  assert.equal(engine.userDataReady("hi"), true);
+
+  for (const character of "namaste") assert.equal(view.type(character), true);
+  assert.deepEqual(view.state().field(view.field).candidates.map((candidate) => [candidate.text, candidate.source]), [["नमस्ते", "override"]]);
+
+  const cursor = view.state().selection.main.head;
+  const boundary = view.state().update({
+    changes: { from: cursor, insert: " " },
+    selection: { anchor: cursor + 1 },
+    annotations: Transaction.userEvent.of("input.type"),
+  });
+  assert.equal(view.owner.handleBoundaryInput(cursor, cursor, " ", () => boundary), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते ");
+  assert.equal(undo(view.view), true);
+  assert.equal(view.state().doc.toString(), "namaste");
+  assert.equal(redo(view.view), true);
+  assert.equal(view.state().doc.toString(), "नमस्ते ");
+
+  view.destroy();
+  engine.dispose();
+});
 
 test("typing during pack preparation remains exact Latin after the index becomes ready", () => {
   const tasks = [];

@@ -6,15 +6,17 @@ import { EditorSessions } from "../../editor/phonetic-typing-view.ts";
 import { editorSettingsChanged, settingsFromState } from "../../editor/editor-settings.ts";
 import { sessionInput } from "../../editor/session-field.ts";
 import { createDefaultSettings } from "../../settings.ts";
+import { createLocalEngine } from "../../engine/local-engine.ts";
+import { createEmptyUserDictionary, normalizeUserDictionary } from "../../engine/user-dictionary.ts";
 
-function vault(settings = createDefaultSettings()) {
+function vault(settings = createDefaultSettings(), engine = createLocalEngine()) {
   let active = null;
   const metadata = new WeakMap();
   const owner = new EditorSessions(settings, {
     editorOf: (state) => metadata.get(state)?.editor ?? null,
     fileOf: (state) => metadata.get(state)?.file ?? null,
     activeEditor: () => active?.info.editor ?? null,
-  });
+  }, "", engine);
   function pane(file = {}) {
     const info = { editor: {}, file };
     let state = EditorState.create({ extensions: owner.extension });
@@ -65,6 +67,37 @@ test("settings reconfigure current and future panes with effects only", () => {
   assert.ok(transaction.effects.some((effect) => effect.is(editorSettingsChanged)));
   assert.equal(settingsFromState(current.state), changed);
   assert.equal(settingsFromState(pane().state), changed);
+});
+
+test("user dictionary edits cancel current sessions and apply to the next token without document edits", () => {
+  const previousDictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    literalWords: [{ id: "placeholder", language: "hi", raw: "placeholder" }],
+  });
+  const settings = { ...createDefaultSettings(), userDictionary: previousDictionary };
+  const nextDictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [{ id: "new-ram", language: "hi", raw: "ram", native: "राम" }],
+  });
+  const engine = createLocalEngine([], previousDictionary);
+  const { owner, pane } = vault(settings, engine);
+  const current = pane();
+  current.focus();
+  assert.equal(owner.setActiveMode(hindi), true);
+  current.type("ram");
+  assert.equal(current.session.phase, "Collecting");
+  assert.deepEqual(current.session.candidates, []);
+
+  owner.reconfigure({ ...settings, userDictionary: nextDictionary });
+  assert.equal(current.state.doc.toString(), "ram");
+  assert.equal(current.transactions.at(-1).docChanged, false);
+  assert.equal(current.session.phase, "Ready");
+
+  const fresh = pane();
+  fresh.focus();
+  assert.equal(owner.setActiveMode(hindi), true);
+  fresh.type("ram");
+  assert.deepEqual(fresh.session.candidates.map((candidate) => [candidate.text, candidate.source]), [["राम", "override"]]);
 });
 
 test("same-file panes and detached panes keep independent state; scope shares only mode", () => {

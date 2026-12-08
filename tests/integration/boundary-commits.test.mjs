@@ -16,6 +16,8 @@ import {
   sessionStamp,
 } from "../../editor/session-field.ts";
 import { createDefaultSettings } from "../../settings.ts";
+import { createLocalEngine } from "../../engine/local-engine.ts";
+import { createEmptyUserDictionary, normalizeUserDictionary } from "../../engine/user-dictionary.ts";
 
 const proseLanguage = StreamLanguage.define({ token(stream) { stream.skipToEnd(); return null; } });
 const candidates = [
@@ -301,6 +303,41 @@ test("Keep-English preserves the current token and Literal-next applies to the n
   pending.type(".");
   pending.view.dispatch({ effects: keepNextLiteral.of(null) });
   assert.equal(pending.session().literalNext, true);
+});
+
+test("exact overrides commit as one undoable conversion while literal and protected words stay Latin", () => {
+  const dictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [
+      { id: "greeting", language: "hi", raw: "namaste", native: "नमस्ते" },
+      { id: "name", language: "hi", raw: "ram", native: "राम" },
+    ],
+    aliases: [{ id: "greeting-alias", language: "hi", alias: "namaskar", native: "नमस्कार" }],
+    literalWords: [{ id: "keep-api", language: "hi", raw: "api" }],
+  });
+  const engine = createLocalEngine([], dictionary);
+
+  const converted = editor({ engine });
+  converted.typeText("namaste");
+  assert.equal(converted.session().candidates[0].source, "override");
+  assert.equal(converted.type(" "), true);
+  assert.equal(converted.state().doc.toString(), "नमस्ते ");
+  assert.equal(undo(converted.view), true);
+  assert.equal(converted.state().doc.toString(), "namaste");
+  assert.equal(redo(converted.view), true);
+  assert.equal(converted.state().doc.toString(), "नमस्ते ");
+
+  const literal = editor({ engine });
+  literal.typeText("api");
+  assert.deepEqual(literal.session().candidates, []);
+  assert.equal(literal.type(" "), false);
+  assert.equal(literal.state().doc.toString(), "api ");
+
+  const protectedCode = editor({ doc: "`", engine });
+  protectedCode.typeText("ram");
+  assert.equal(protectedCode.type(" "), false);
+  assert.equal(protectedCode.state().doc.toString(), "`ram ");
+  assert.equal(protectedCode.session().phase, "Ready");
 });
 
 test("Backspace edits a collected Latin token through the host grapheme command and refreshes candidates", () => {
