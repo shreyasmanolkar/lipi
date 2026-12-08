@@ -29,4 +29,4 @@ Hindi, Marathi, Tamil, and Bengali are planned profiles. No reviewed production 
 - Vim mode behavior is pinned to the feasibility-tested adapter candidate and needs the installed release matrix before it can be advertised.
 - Physical mobile IME/composition, keyboard, and viewport behavior is unverified.
 - Screen-reader, popout, host suggestion, and third-party formatter combinations remain part of the open matrix.
-- Cloud suggestions and speech are deferred; neither is part of the current product behavior.
+- Cloud suggestions are deferred. A capability-gated speech capture path exists in the development code, but L32 has no installed-host or physical-device results; no speech provider or platform is supported.
