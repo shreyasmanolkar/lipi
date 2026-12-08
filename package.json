@@ -12,6 +12,7 @@
     "probe:build": "pnpm run typecheck && node probe/build.mjs",
     "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs",
     "probe:l19-tooltip": "pnpm run typecheck && node probe/l19-tooltip.mjs",
+    "probe:l34-mobile": "pnpm run typecheck && node probe/l34-mobile.mjs",
     "probe:vim-simulate": "node probe/l04-simulate.mjs",
     "perf:l25": "node --expose-gc --experimental-strip-types scripts/performance/l25-replay.mjs",
     "pack:compile": "node scripts/packs/compile.mjs",
