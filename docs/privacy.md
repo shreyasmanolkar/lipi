@@ -1,0 +1,23 @@
+# Privacy and data handling
+
+Lipi is designed for local, offline typing. It has no account requirement, payment requirement, or cloud suggestion service in the current release baseline. Cloud suggestions and speech are deferred.
+
+## Current data behavior
+
+- Text input and candidate generation are handled locally. The plugin does not need to scan the vault.
+- Settings are persisted through Obsidian's plugin data mechanism. Vault synchronization may copy that data if the user has enabled a sync service; settings should be treated as ordinary vault data.
+- Raw typing sessions and recovery records are temporary editor state and are cleared when the relevant session ends.
+- Optional diagnostics are disabled by default. They retain aggregate fixed-event counts and timings in memory until cleared or the plugin unloads. Export is manual and previewable. The diagnostic schema does not accept note text, candidates, or paths.
+- There is no automatic telemetry, remote code loading, self-update mechanism, or network-based pack fetch in the current implementation.
+
+## Evidence limits
+
+The build audit and source inspection currently report no explicit remote-resource references or Node/Electron runtime imports. This is not an installed-host network capture. L25's online-versus-blocked request attribution, fresh-install/upgrade exercise, and offline first-use checks remain open. Do not present zero installed plugin traffic as independently verified until those captures are recorded.
+
+## Language data
+
+No production language pack is currently staged. If packs are added, their source, license, attribution, modifications, and redistribution terms will be documented separately from the MIT-licensed plugin code. See [NOTICE](../NOTICE.md) and the [corpus plan](corpus-plan.md).
+
+## Support reports
+
+Do not send vaults, notes, personal typing, credentials, or screenshots containing private content. Use a minimal synthetic Markdown example and report the plugin/Obsidian version, operating system/device, editor mode, and steps to reproduce. See the [bug report template](../.github/ISSUE_TEMPLATE/bug_report.yml).
