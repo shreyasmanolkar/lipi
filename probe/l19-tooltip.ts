@@ -67,7 +67,7 @@ function mount(parent: HTMLElement) {
 }
 
 function report(results: Record<string, boolean | string | number>) {
-  const passed = Object.values(results).every((value) => value === true);
+  const passed = Object.values(results).every((value) => typeof value !== "boolean" || value);
   const node = document.querySelector<HTMLElement>("#results")!;
   node.textContent = `${passed ? "PASS" : "FAIL"}\n${JSON.stringify(results, null, 2)}`;
   node.dataset.passed = String(passed);
@@ -157,6 +157,20 @@ async function run() {
   const themeStylesApplied = Boolean(tooltip &&
     getComputedStyle(tooltip).backgroundColor === "rgb(16, 24, 32)" &&
     getComputedStyle(tooltip).color === "rgb(241, 244, 248)");
+  document.documentElement.style.setProperty("--background-primary", "rgb(250, 250, 250)");
+  document.documentElement.style.setProperty("--text-normal", "rgb(20, 20, 20)");
+  const lightThemeStylesApplied = Boolean(tooltip &&
+    getComputedStyle(tooltip).backgroundColor === "rgb(250, 250, 250)" &&
+    getComputedStyle(tooltip).color === "rgb(20, 20, 20)");
+  document.documentElement.style.setProperty("--background-primary", "rgb(16, 24, 32)");
+  document.documentElement.style.setProperty("--text-normal", "rgb(241, 244, 248)");
+  const viewport = editorDocument.defaultView?.visualViewport;
+  const viewportWidth = viewport?.width ?? editorDocument.documentElement.clientWidth;
+  const viewportHeight = viewport?.height ?? editorDocument.documentElement.clientHeight;
+  const tooltipRect = tooltip?.getBoundingClientRect();
+  const tooltipWithinViewport = Boolean(tooltipRect &&
+    tooltipRect.left >= 0 && tooltipRect.top >= 0 &&
+    tooltipRect.right <= viewportWidth && tooltipRect.bottom <= viewportHeight);
   const keepEnglishName = options[candidateValues.length]?.getAttribute("aria-label") === "Keep English text: namaste";
   const typingDoesNotAnnounce = tooltip?.querySelector<HTMLElement>('[aria-live="polite"]')?.textContent === "";
 
@@ -217,6 +231,10 @@ async function run() {
     listboxAndOptionsRendered: Boolean(listbox && options.length === candidateValues.length + 1),
     candidateTextRenderedSafely: typedTextWasSafe,
     themeColorsApplied: themeStylesApplied,
+    lightThemeColorsApplied: lightThemeStylesApplied,
+    tooltipWithinViewport: tooltipWithinViewport,
+    parentViewportWidthCssPx: viewportWidth,
+    parentViewportHeightCssPx: viewportHeight,
     keepEnglishRowHasAccessibleName: keepEnglishName,
     candidateTypingDoesNotAnnounceEachCharacter: typingDoesNotAnnounce,
     touchRowsAtLeast44CssPixels: rowHeight >= 44,

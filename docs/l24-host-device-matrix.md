@@ -54,6 +54,16 @@ Run the production bundle from a disposable vault containing only repository syn
 
 For all runs, capture both Vim-off and Vim-on desktop results, light and dark themes, keyboard-only operation, and one screen-reader pass per OS family. Run Source and Live Preview on all desktop OSes. On mobile, use the editor mode(s) exposed by that host and record them; verify software and hardware keyboard paths, portrait/landscape, keyboard-open viewport, and touch candidate controls. Split/popout are desktop requirements; record unavailable layouts as not applicable for that host rather than as a pass.
 
+## Simulation evidence (does not close host/device gates)
+
+Run on 2026-12-08 with the repository's synthetic L19 candidate fixtures:
+
+- `pnpm run test:cm6` — all 10 integration test files passed, including tooltip ownership, selection, formatter overlap, synthetic composition, focus cancellation, history and unload scenarios.
+- `pnpm run probe:l19-tooltip` — typecheck and browser-probe bundle generation passed.
+- Headless Chromium `151.0.7922.137` on Arch Linux ran `probe/dist/l19-tooltip.html`; the result was `PASS` with all 20 boolean assertions true at a measured layout viewport of 1280 × 633 CSS px. The probe also confirmed the popup fit that viewport.
+
+The browser assertions cover safe candidate rendering, light/dark CSS token response, listbox/option semantics, accessible names and selection announcement text, synthetic keyboard navigation, synthetic touch ordering and 44 CSS-pixel rows, focus retention, a detached editor document, synthetic composition preservation, history and teardown. These results validate browser-level behaviors only. They do not establish actual screen-reader output, hardware/software keyboard behavior, mobile IME ordering, mobile virtual-keyboard viewport behavior, native orientation changes, Obsidian splits/popouts, or Windows/macOS/iOS/iPadOS/Android compatibility.
+
 ## Third-party plugin set
 
 The following are catalog versions discovered on 2026-12-08, not versions installed or tested in this workspace. Recheck before a run and record the actual installed manifest version. The minimum compatible host versions below come from each [Obsidian Community Plugin listing](https://community.obsidian.md/plugins).
