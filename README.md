@@ -1,8 +1,8 @@
 # Lipi
 
-Lipi is a proposed offline-first phonetic typing plugin for [Obsidian](https://obsidian.md). It is intended to let people write in an Indic language using familiar Latin spellings, choose a native-script candidate, and keep Markdown syntax and English text intact.
+Phonetic Typing is an offline-first phonetic typing plugin for [Obsidian](https://obsidian.md). It is designed to let people enter Latin spellings, choose a native-script candidate, and preserve Markdown structure and English text.
 
-> **Project status: active development.** The build includes pane-scoped input sessions, a local candidate/commit pipeline, recovery controls, settings onboarding, desktop commands/status UI and mobile editor controls. Bundled language data, installed Obsidian, physical-device and release-matrix evidence is still pending; see the implementation checklist before treating any platform or language as release-supported.
+> **Status: development only; no public release is available.** This checkout has editor controls and a local candidate pipeline, but no cleared language packs. Hindi, Marathi, Tamil, and Bengali are Latin-only in the current build. The desktop/mobile compatibility matrix, installed-build offline and privacy checks, language-quality sign-off, and beta remain open. Do not use this development build on a personal vault; use the synthetic vault and wait for a versioned release with published evidence.
 
 ## What Lipi is planned to do
 
@@ -12,12 +12,18 @@ Lipi is a proposed offline-first phonetic typing plugin for [Obsidian](https://o
 - Work offline from first use, without requiring an account or sending typing to a service.
 - Leave protected Markdown, code, links, identifiers, and native IME composition to the editor unchanged.
 
-The proposed first release covers separate Hindi and Marathi profiles, Tamil, and Bengali. Language data and native review gates remain open for advertised-quality claims. Mobile controls are implemented while physical keyboard and IME checks remain open. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision.
+The planned language profiles are separate Hindi and Marathi profiles, Tamil, and Bengali. None is release-supported until its licensed pack and independent quality review pass. Mobile controls exist in the code, but physical keyboard, IME, accessibility, and host compatibility checks remain open. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision.
 
 ## Project plans
 
 - [Product requirements and phased roadmap](docs/Obsidian_Phonetic_Transliteration_PRD.md)
 - [Dependency-ordered implementation checklist](docs/implementation-list.md)
+- [Current architecture](docs/architecture.md)
+- [Compatibility and support status](docs/compatibility.md)
+- [Privacy and data handling](docs/privacy.md)
+- [Mobile verification procedure](docs/mobile-testing.md)
+- [Release preparation and rollback](docs/release-readiness.md)
+- [Changelog](CHANGELOG.md)
 - [Development and verification workflow](.agents/workflows/development.md)
 - [Agent workspace and durable notes](.agents/README.md)
 
@@ -47,7 +53,7 @@ cp main.js manifest.json styles.css /tmp/lipi-synthetic-vault/.obsidian/plugins/
 
 Open `/tmp/lipi-synthetic-vault` in Obsidian, enable **Phonetic Typing**, and use `Plugin smoke.md` in Source and Live Preview. Type, use Undo/Redo, open a split, disable the plugin, continue editing, and re-enable it. Normal editor input and history must keep working in every state. Repeat after restarting Obsidian if verifying unload behavior.
 
-The candidate minimum is `1.8.7`; it remains provisional until the L06 compatibility review is complete. The manifest permits mobile installation so the L21 controls can be exercised there; physical mobile input/composition checks remain open under L03/L24. `versions.json` maps plugin version `0.0.1` to that minimum, following Obsidian's version fallback format.
+The manifest currently names `1.8.7` as a provisional minimum and maps development version `0.0.1` to it in `versions.json`. Neither is a release support claim. `isDesktopOnly: false` describes the browser-compatible runtime; it does not mean mobile support has passed. See the [compatibility status](docs/compatibility.md) and [L24 matrix](docs/l24-host-device-matrix.md).
 
 CI runs the same typecheck, unit, CM6 integration, and build/audit commands after `pnpm install --frozen-lockfile`.
 
@@ -60,4 +66,4 @@ To help with implementation:
 3. Keep work within that task, use synthetic Markdown fixtures, and record the evidence required by its “Done when” section.
 4. Run the checks documented by the affected component. For documentation-only changes, check local links and run `git diff --check`.
 
-All implementation tasks remain open until their acceptance evidence is complete. The project requires licensed language data and native-language review before advertising support for a language. See the PRD for the proposed privacy, safety, quality, and release gates.
+The project requires licensed language data, native-language review, installed-host checks, and release gates before advertising support for a platform or language. See the [privacy statement](docs/privacy.md), [release checklist](docs/release-readiness.md), and PRD for the full requirements.
