@@ -100,7 +100,9 @@ export function mobileControlsExtension(field: SessionField, actions: MobileCont
 
     return {
       dom: root,
-      top: true,
+      // Keep the editor-local controls next to the software keyboard on phones.
+      // The panel remains part of this CM6 view, so split panes stay independent.
+      top: false,
       update: render,
       destroy() {
         toggle.removeEventListener("click", toggleLanguage);
