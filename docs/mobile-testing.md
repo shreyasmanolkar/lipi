@@ -20,9 +20,13 @@ For each software keyboard, and a hardware keyboard where available:
 ## Touch, viewport, and lifecycle
 
 - Open controls with the software keyboard visible. Select a candidate without losing the caret or dismissing input prematurely.
-- Check touch targets, focus visibility, screen-reader labels/announcements, keyboard navigation, reduced motion, light/dark themes, zoom, portrait/landscape rotation, split view where applicable, and viewport changes as the keyboard opens/closes.
+- Check the L34 candidate rail with the software keyboard visible: swipe horizontally through candidates, select an option and Keep English, and verify the caret, editor focus and keyboard remain where expected. Check the bottom control panel, 48 CSS-pixel controls, 52 CSS-pixel candidate rows, focus visibility, screen-reader labels/announcements, keyboard navigation, reduced motion, light/dark themes, zoom, portrait/landscape rotation, split view where applicable, and viewport changes as the keyboard opens/closes.
 - Switch notes and panes, background/resume the app, disable/re-enable the plugin, and close the final editor view. Confirm no stale session or event handler changes text afterward.
 - Repeat protected Markdown, links, code, tables, lists, and literal English fixtures in Source and Live Preview where available.
+
+The browser-only L34 prototype is `pnpm run probe:l34-mobile`. Open `probe/dist/l34-mobile.html` at 390 × 844 and 320 × 700 CSS pixels with touch emulation. It checks horizontal listbox layout, touch target sizes, lower-panel placement, viewport fit, delimiter-free candidate selection, focus retention and caret placement. Browser emulation does not establish software-keyboard viewport behavior or assistive-technology output; record those only from physical-device runs in the L24 matrix.
+
+On 2026-12-08, headless Chromium passed the L34 probe at its reported 500 × 701 CSS-pixel viewport. This validates browser layout and synthetic touch ordering only. The configured Playwright MCP browser could not start because `/opt/google/chrome/chrome` was absent; system Chromium ran the local file probe instead. Physical mobile keyboard, viewport, and screen-reader results remain unrecorded.
 
 ## Result recording and stop condition
 
