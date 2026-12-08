@@ -38,8 +38,12 @@ interface FreshKey {
 type InputView = Pick<CMEditorView, "state" | "dispatch" | "composing" | "dom">;
 
 function packReady(engine: LocalEngine, language: NativeLanguage): boolean {
-  const resourceAware = engine as LocalEngine & { status?: (language: NativeLanguage) => { status: string } };
-  return !resourceAware.status || resourceAware.status(language).status === "ready";
+  const resourceAware = engine as LocalEngine & {
+    status?: (language: NativeLanguage) => { status: string };
+    userDataReady?: (language: NativeLanguage) => boolean;
+  };
+  return resourceAware.userDataReady?.(language) === true ||
+    !resourceAware.status || resourceAware.status(language).status === "ready";
 }
 
 function exactTypedInsertion(

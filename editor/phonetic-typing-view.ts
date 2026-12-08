@@ -52,12 +52,14 @@ export class EditorSessions {
     this.ownership = ownership;
     this.hostApiVersion = hostApiVersion;
     this.engine = engine;
+    this.engine.configureUserDictionary?.(settings.userDictionary);
     this.vaultMode = defaultMode(settings);
     const initialMode = () => this.settings.stateScope === "vault" ? this.vaultMode : defaultMode(this.settings);
     this.field = createSessionField(initialMode, initialMode, ownership.fileOf, engine);
     const resourceEngine = engine as LocalEngine & {
       setOwner?: (owner: object, language: NativeLanguage | null) => void;
       status?: (language: NativeLanguage) => { status: string };
+      userDataReady?: (language: NativeLanguage) => boolean;
       onStatusChange?: (callback: () => void) => () => void;
     };
     this.unsubscribeEngineStatus = resourceEngine.onStatusChange?.(() => {
@@ -73,7 +75,7 @@ export class EditorSessions {
       typedInputExtension(this.field, engine, this.hostApiVersion),
       ...(mobileControls ? [mobileControlsExtension(this.field, {
         enabledLanguages: () => this.settings.enabledLanguages,
-        indicator: (state, session) => editorIndicator(state, session, resourceEngine.status?.(session.mode.language).status),
+        indicator: (state, session) => editorIndicator(state, session, this.engineStatusProvider()?.(session.mode.language)),
         toggle: (view) => this.toggleActive(view),
         setEnglish: (view) => this.setEnglishActive(view),
         setLanguage: (view, language) => this.setLanguageActive(language, view),
@@ -263,6 +265,7 @@ export class EditorSessions {
       (this.settings.stateScope === "vault" ? this.vaultMode : defaultMode(settings));
     if (scopeChanged) this.vaultMode = seed;
     this.vaultMode = allowedMode(this.vaultMode, settings);
+    this.engine.configureUserDictionary?.(settings.userDictionary);
     this.settings = settings;
     for (const view of this.views) {
       const current = view.state.field(this.field).mode;
@@ -282,7 +285,13 @@ export class EditorSessions {
   }
 
   private engineStatusProvider(): ((language: NativeLanguage) => string) | undefined {
-    const engine = this.engine as LocalEngine & { status?: (language: NativeLanguage) => { status: string } };
-    return engine.status ? (language) => engine.status!(language).status : undefined;
+    const engine = this.engine as LocalEngine & {
+      status?: (language: NativeLanguage) => { status: string };
+      userDataReady?: (language: NativeLanguage) => boolean;
+    };
+    return engine.status ? (language) => {
+      const status = engine.status!(language).status;
+      return status !== "ready" && engine.userDataReady?.(language) ? "user-data" : status;
+    } : undefined;
   }
 }
