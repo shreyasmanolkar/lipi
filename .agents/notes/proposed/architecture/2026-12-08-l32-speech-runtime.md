@@ -32,4 +32,4 @@ Before changing status or implementing speech, obtain:
 - Independent speech-quality results using consenting reviewers and approved evaluation material.
 - Maintainer approval or revision of the 4–7 engineering-week estimate.
 
-This note is a proposal only; no runtime code or provider was added.
+This proposal remains unapproved. A later L33 implementation request added a fail-closed local-only adapter and safe editor insertion path; see the [L33 handoff](../../implemented/feature/2026-12-08-l33-speech-capture.md). No installed Obsidian provider or device combination has been verified, so L32 and its estimate approval remain open.
