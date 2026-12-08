@@ -14,7 +14,7 @@ Do not distribute a beta build until these gates are signed off against the exac
 | Beta artifact | Built from the locked dependency set; contains only approved language packs; commit, version, artifact hashes, and notices recorded | Not produced |
 | Support and rollback | A private support contact/channel and the prior known-good artifact are included in the invitation | Not configured |
 
-The current checkout has no cleared Hindi, Marathi, Tamil, or Bengali packs. Its build reports those profiles as Latin-only. Do not use a packless build to claim that participants tested conversion or to label it a verified beta. The candidate `minAppVersion` in `manifest.json` is provisional until L24 closes.
+The current checkout has no cleared Hindi, Marathi, Tamil, or Bengali packs. Built-in candidates for those profiles are unavailable, although user-defined overrides and rules can be tested. Do not use a packless build to claim that participants tested the planned language profiles or to label it a verified beta. The candidate `minAppVersion` in `manifest.json` is provisional until L24 closes.
 
 ## Private developer-build exercise
 

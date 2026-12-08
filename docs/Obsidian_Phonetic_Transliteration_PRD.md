@@ -213,11 +213,15 @@ URL-prefix ambiguity is deliberate: do not auto-commit a token such as `https` o
 | Wikilink alias prose | Off | Allow conversion in visible aliases while keeping targets protected when link bypass is on |
 | Engine | Offline | Bundled engine provides previews and automatic commits in all releases |
 | Offline quality fallback | Keep Latin on low confidence | Never force uncertain conversion by default |
-| Custom dictionary/rules | Empty; Phase 2 | Exact overrides, aliases and validated mappings |
+| Custom dictionary/rules | Empty; Phase 2 | Versioned exact overrides, aliases, literal words and validated mappings |
 | Cloud suggestions (future) | Off | Provider-specific consent and endpoint configuration enable a per-token request action |
 | Diagnostics | Off | Local counts/timings only; clear/export manually |
 
-Settings are schema-versioned JSON via Obsidian `loadData`/`saveData`. Validate on load; preserve corrupt input as a recoverable backup and use safe defaults without overwriting it automatically. No credentials, raw tokens or candidates in diagnostics. Plugin settings and dictionaries may be synchronized by vault tooling; explain that sensitive word overrides are ordinary plugin data. Settings changes cancel active sessions and apply through reconfiguration effects without reopening files.
+Settings are schema-versioned JSON via Obsidian `loadData`/`saveData`. Validate on load; preserve corrupt input as a recoverable backup and use safe defaults without overwriting it automatically. Schema v2 adds a separately versioned local dictionary. Exact overrides and aliases match case-insensitively by complete Latin token and produce one user-selected native form above bundled exact, fuzzy and rule candidates; aliases are alternate Latin spellings for a native form. Literal-word overrides suppress native candidates for that complete token and leave the Latin fallback available. Reject duplicate normalized word keys across all three word-entry groups.
+
+User phonetic rules use `roman-map` (ASCII letters to a native-script fragment) or `orthographic-map` (a native-script fragment to another native-script fragment). Require unique IDs, valid script output, bounded text, and distinct priorities for alternatives that share a pattern. Reject conflicting same-pattern/same-priority rules. Limit local entries to 500 word entries and 128 rules per language; evaluation also shares the engine's bounded expansion budget and 32-state beam. User exact matches may auto-commit because the user explicitly selected their output; a language with custom rules requires explicit candidate choice because the bundled confidence calibration does not cover those rules. A word override never bypasses Markdown context protection or transaction/history checks.
+
+No credentials, raw tokens or candidates in diagnostics. Plugin settings and dictionaries may be synchronized by vault tooling; explain that sensitive word overrides are ordinary plugin data and are not encrypted secret storage. Settings changes cancel active sessions and apply through reconfiguration effects without reopening files. A local user override or rule can run while its bundled pack is unavailable; bundled candidates remain unavailable until that pack is ready.
 
 ## 4. Technical architecture and system design
 
@@ -357,7 +361,7 @@ On `compositionend`, wait until the final native input transaction has settled. 
 
 DOM paint/layout is outside this synchronous budget but must be measured separately: target P95 input-to-visible-local-preview ≤50 ms desktop / ≤80 ms mobile on a 60 Hz display. Collect timing only in local developer/opt-in diagnostics. Never claim “zero latency”; local means zero network dependency.
 
-Steady incremental memory target ≤25 MiB above editor baseline with one active pack; packaged `main.js` + all pack assets target ≤8 MiB uncompressed. Keep a synchronous small ruleset ready; initialize heavy pack indexes off the input path with bounded task chunks. During warm-up, preserve Latin and show “Preparing language,” with no later automatic rewrite of text typed during loading. Startup registration P95 ≤50 ms desktop / ≤100 ms mobile, excluding deferred pack initialization; active pack ready ≤500 ms desktop / ≤1 second mobile.
+Steady incremental memory target ≤25 MiB above editor baseline with one active pack; packaged `main.js` + all pack assets target ≤8 MiB uncompressed. Keep a synchronous small ruleset ready; initialize heavy pack indexes off the input path with bounded task chunks. During warm-up, preserve Latin and show “Preparing language” when no matching local user entry or rule is available; do not later rewrite warm-up text. Startup registration P95 ≤50 ms desktop / ≤100 ms mobile, excluding deferred pack initialization; active pack ready ≤500 ms desktop / ≤1 second mobile.
 
 On repeated budget overruns, disable fuzzy expansion for that session, retaining exact lookup and rules. On an engine exception, keep raw text and disable that failing pack until an explicit retry. A faulty engine must not prevent ordinary editing. Test 1 MiB Markdown notes with large code blocks and 10,000 successive input events; never call `doc.toString()` on each keystroke. Context lexical scanning is capped at 2 KiB locally; use incremental cached block state for long/incomplete regions. If unresolved, pause conservatively.
 

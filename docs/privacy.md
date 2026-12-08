@@ -6,6 +6,7 @@ Lipi is designed for local, offline typing. It has no account requirement, payme
 
 - Text input and candidate generation are handled locally. The plugin does not need to scan the vault.
 - Settings are persisted through Obsidian's plugin data mechanism. Vault synchronization may copy that data if the user has enabled a sync service; settings should be treated as ordinary vault data.
+- Local exact overrides, aliases, literal-word entries, and phonetic rules are stored in the same plugin settings file. They stay on device during normal use, contain user supplied words, and are not encrypted secret storage. Vault sync or a manual settings export may copy them.
 - Raw typing sessions and recovery records are temporary editor state and are cleared when the relevant session ends.
 - Optional diagnostics are disabled by default. They retain aggregate fixed-event counts and timings in memory until cleared or the plugin unloads. Export is manual and previewable. The diagnostic schema does not accept note text, candidates, or paths.
 - There is no automatic telemetry, remote code loading, self-update mechanism, or network-based pack fetch in the current implementation.

@@ -22,7 +22,7 @@ The exact run requirements and evidence template are in the [L24 matrix](l24-hos
 
 ## Language availability
 
-Hindi, Marathi, Tamil, and Bengali are planned profiles. No reviewed production pack is present. The current bundle reports these profiles as Latin-only; no language accuracy or native approval is claimed. See the [language quality report](language-quality-report.md), [Tamil report](tamil-quality-report.md), and [Bengali report](bengali-quality-report.md).
+Hindi, Marathi, Tamil, and Bengali are planned profiles. No reviewed production pack is present, so built-in candidates are unavailable; local user overrides and rules can still work offline. No language accuracy or native approval is claimed. See the [language quality report](language-quality-report.md), [Tamil report](tamil-quality-report.md), and [Bengali report](bengali-quality-report.md).
 
 ## Known interaction limits
 
