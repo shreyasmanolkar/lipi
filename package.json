@@ -13,6 +13,7 @@
     "probe:simulate": "pnpm run typecheck && node probe/simulate.mjs",
     "probe:l19-tooltip": "pnpm run typecheck && node probe/l19-tooltip.mjs",
     "probe:vim-simulate": "node probe/l04-simulate.mjs",
+    "perf:l25": "node --expose-gc --experimental-strip-types scripts/performance/l25-replay.mjs",
     "pack:compile": "node scripts/packs/compile.mjs",
     "pack:check-l13": "node scripts/packs/check-l13-packs.mjs",
     "pack:check-l17": "node scripts/packs/check-l17-pack.mjs",
