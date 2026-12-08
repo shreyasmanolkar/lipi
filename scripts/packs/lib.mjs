@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 const LANGUAGES = new Set(['hi', 'mr', 'ta', 'bn']);
 const SLICES = new Set(['common', 'variant', 'mixed', 'literal']);
 const LITERAL_KINDS = new Set(['name', 'english', 'unknown']);
+const SPELLING_CLASSES = new Set(['consonant-distinction', 'vowel-length', 'vowel-spelling', 'nasalization', 'conjunct', 'nukta', 'gemination', 'aspiration', 'other']);
 const SCRIPT_PATTERNS = {
   hi: /\p{Script_Extensions=Devanagari}/u,
   mr: /\p{Script_Extensions=Devanagari}/u,
@@ -741,6 +742,12 @@ export function predictionPackMetadata(packInput) {
     version: pack.packVersion,
     sha256: sha256(`${canonicalStringify(pack)}\n`),
     rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    confidencePolicy: {
+      metric: pack.rankingPolicy.autoCommit.confidenceMetric,
+      targetPrecision: pack.rankingPolicy.autoCommit.targetPrecision,
+      threshold: pack.rankingPolicy.autoCommit.threshold,
+      calibrationSetId: pack.rankingPolicy.autoCommit.calibrationSetId,
+    },
   };
 }
 
@@ -777,7 +784,7 @@ function validateEvalCorpus(input, { requireHoldoutCounts = false } = {}) {
   uniqueBy(cases, (item) => item.id, 'corpus.cases');
   for (const [index, caseValue] of cases.entries()) {
     const item = record(caseValue, `corpus.cases[${index}]`);
-    exactKeys(item, ['id', 'slice', 'input', 'groupId', 'literalKind', 'region', 'context', 'expected', 'provenance'], `corpus.cases[${index}]`);
+    exactKeys(item, ['id', 'slice', 'input', 'groupId', 'literalKind', 'region', 'context', 'spellingClasses', 'expected', 'provenance'], `corpus.cases[${index}]`);
     string(item.id, `corpus.cases[${index}].id`);
     if (!SLICES.has(item.slice)) fail(`corpus.cases[${index}].slice is invalid`);
     const inputText = string(item.input, `corpus.cases[${index}].input`);
@@ -785,6 +792,13 @@ function validateEvalCorpus(input, { requireHoldoutCounts = false } = {}) {
       fail(`corpus.cases[${index}].input must contain ASCII letter groups with only internal apostrophes or hyphens`);
     }
     if (item.groupId !== undefined) string(item.groupId, `corpus.cases[${index}].groupId`);
+    if (item.spellingClasses !== undefined) {
+      const classes = array(item.spellingClasses, `corpus.cases[${index}].spellingClasses`, { min: 1 });
+      for (const spellingClass of classes) {
+        if (!SPELLING_CLASSES.has(spellingClass)) fail(`corpus.cases[${index}] has unsupported spelling class ${spellingClass}`);
+      }
+      uniqueBy(classes, (spellingClass) => spellingClass, `corpus.cases[${index}].spellingClasses`);
+    }
     if (item.slice === 'literal') {
       if (!LITERAL_KINDS.has(item.literalKind)) fail(`corpus.cases[${index}].literalKind must be name, english, or unknown`);
       if (item.expected?.kind !== 'latin') fail(`corpus.cases[${index}] literal cases must be expected to remain Latin`);
@@ -863,6 +877,7 @@ function canonicalCorpus(corpus) {
   sorted.cases.sort((a, b) => compareText(a.id, b.id));
   for (const item of sorted.cases) {
     item.provenance = sortRefs(item.provenance);
+    if (item.spellingClasses) item.spellingClasses.sort(compareText);
     if (item.context) item.context.protectedRanges.sort((a, b) => a.from - b.from || a.to - b.to);
     if (item.expected.accepted) item.expected.accepted.sort();
     item.expected.review = sortReview(item.expected.review);
@@ -1011,7 +1026,7 @@ function validatePredictionFile(input, corpus, { requireDecision = true, expecte
   if (expectedPack && predictions.pack === undefined) fail('predictions.pack metadata is required for scored pack reports');
   if (predictions.pack !== undefined) {
     const pack = record(predictions.pack, 'predictions.pack');
-    exactKeys(pack, ['id', 'version', 'sha256', 'rankingPolicy'], 'predictions.pack');
+    exactKeys(pack, ['id', 'version', 'sha256', 'rankingPolicy', 'confidencePolicy'], 'predictions.pack');
     string(pack.id, 'predictions.pack.id');
     string(pack.version, 'predictions.pack.version');
     if (!/^[a-f\d]{64}$/i.test(string(pack.sha256, 'predictions.pack.sha256'))) fail('predictions.pack.sha256 must be a SHA-256 hex digest');
@@ -1019,6 +1034,13 @@ function validatePredictionFile(input, corpus, { requireDecision = true, expecte
     exactKeys(rankingPolicy, ['id', 'version'], 'predictions.pack.rankingPolicy');
     string(rankingPolicy.id, 'predictions.pack.rankingPolicy.id');
     string(rankingPolicy.version, 'predictions.pack.rankingPolicy.version');
+    const confidencePolicy = record(pack.confidencePolicy, 'predictions.pack.confidencePolicy');
+    exactKeys(confidencePolicy, ['metric', 'targetPrecision', 'threshold', 'calibrationSetId'], 'predictions.pack.confidencePolicy');
+    if (confidencePolicy.metric !== 'top1-score') fail('predictions.pack.confidencePolicy.metric must be top1-score');
+    number(confidencePolicy.targetPrecision, 'predictions.pack.confidencePolicy.targetPrecision');
+    if (confidencePolicy.threshold !== null) number(confidencePolicy.threshold, 'predictions.pack.confidencePolicy.threshold');
+    if (confidencePolicy.calibrationSetId !== null) string(confidencePolicy.calibrationSetId, 'predictions.pack.confidencePolicy.calibrationSetId');
+    if ((confidencePolicy.threshold === null) !== (confidencePolicy.calibrationSetId === null)) fail('predictions.pack.confidencePolicy threshold and calibrationSetId must both be null or set');
     if (expectedPack && canonicalStringify(pack) !== canonicalStringify(expectedPack)) {
       fail('predictions were generated with a different pack or ranking policy');
     }
@@ -1068,7 +1090,78 @@ function rate(hits, denominator) {
   return { hits, denominator, rate: denominator === 0 ? null : hits / denominator };
 }
 
-function scoreSlice(cases, predictions) {
+function percentile(sorted, fraction) {
+  if (!sorted.length) return null;
+  return sorted[Math.max(0, Math.ceil(fraction * sorted.length) - 1)];
+}
+
+function scoreConfidence(cases, predictions, policy) {
+  const nativeCases = cases.filter((item) => item.expected.kind === 'native');
+  const scores = nativeCases.map((item) => predictions.get(item.id).candidates[0]?.score).filter((score) => score !== undefined).sort((left, right) => left - right);
+  const scoreBands = [
+    { label: '[0, 0.5)', min: 0, max: 0.5 },
+    { label: '[0.5, 0.75)', min: 0.5, max: 0.75 },
+    { label: '[0.75, 0.9)', min: 0.75, max: 0.9 },
+    { label: '[0.9, 1]', min: 0.9, max: 1.000001 },
+  ].map((band) => {
+    const matching = nativeCases.filter((item) => {
+      const score = predictions.get(item.id).candidates[0]?.score;
+      return score !== undefined && score >= band.min && score < band.max;
+    });
+    const top1Hits = matching.filter((item) => item.expected.accepted.includes(predictions.get(item.id).candidates[0]?.text)).length;
+    const top5Hits = matching.filter((item) => predictions.get(item.id).candidates.slice(0, 5).some((candidate) => item.expected.accepted.includes(candidate.text))).length;
+    return { band: band.label, cases: matching.length, top1: rate(top1Hits, matching.length), top5: rate(top5Hits, matching.length) };
+  });
+  let abstained = 0;
+  let policyDecisionMismatches = 0;
+  let nonExactLatinFallbacks = 0;
+  const abstentionReasons = { noCandidate: 0, uncalibrated: 0, belowThreshold: 0, decisionMismatch: 0 };
+  for (const item of nativeCases) {
+    const prediction = predictions.get(item.id);
+    const score = prediction.candidates[0]?.score;
+    const eligible = score !== undefined && policy.threshold !== null && score >= policy.threshold;
+    const followsPolicy = eligible
+      ? prediction.automatic.kind === 'native' && prediction.automatic.text === prediction.candidates[0].text
+      : prediction.automatic.kind === 'latin' && prediction.automatic.text === item.input;
+    if (!followsPolicy) policyDecisionMismatches += 1;
+    if (prediction.automatic.kind !== 'latin') continue;
+    if (prediction.automatic.text !== item.input) {
+      nonExactLatinFallbacks += 1;
+      continue;
+    }
+    abstained += 1;
+    if (score === undefined) abstentionReasons.noCandidate += 1;
+    else if (policy.threshold === null) abstentionReasons.uncalibrated += 1;
+    else if (score < policy.threshold) abstentionReasons.belowThreshold += 1;
+    else abstentionReasons.decisionMismatch += 1;
+  }
+  return {
+    metric: policy.metric,
+    threshold: policy.threshold,
+    calibrationSetId: policy.calibrationSetId,
+    scores: {
+      denominator: nativeCases.length,
+      candidateCases: scores.length,
+      noCandidateCases: nativeCases.length - scores.length,
+      min: scores.length ? scores[0] : null,
+      mean: scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : null,
+      p50: percentile(scores, 0.5),
+      p90: percentile(scores, 0.9),
+      max: scores.length ? scores.at(-1) : null,
+      bands: scoreBands,
+    },
+    abstentions: {
+      count: abstained,
+      denominator: nativeCases.length,
+      rate: nativeCases.length === 0 ? null : abstained / nativeCases.length,
+      reasons: abstentionReasons,
+    },
+    policyDecisionMismatches,
+    nonExactLatinFallbacks,
+  };
+}
+
+function scoreSlice(cases, predictions, confidencePolicy) {
   let nativeCount = 0;
   let top1Hits = 0;
   let top5Hits = 0;
@@ -1104,6 +1197,56 @@ function scoreSlice(cases, predictions) {
     latinFallback: rate(fallbackHits, cases.length),
     literalPreservation: rate(literalPreserved, literalCount),
     falseConversions: rate(falseConversions, literalCount),
+    confidence: scoreConfidence(cases, predictions, confidencePolicy),
+  };
+}
+
+function scoreSpellingClasses(cases, predictions, confidencePolicy) {
+  const byClass = new Map([...SPELLING_CLASSES].sort().map((spellingClass) => [spellingClass, []]));
+  byClass.set('unclassified', []);
+  for (const item of cases) {
+    const classes = item.spellingClasses?.length ? item.spellingClasses : ['unclassified'];
+    for (const spellingClass of classes) byClass.get(spellingClass).push(item);
+  }
+  return Object.fromEntries([...byClass.entries()].map(([spellingClass, items]) => {
+    const scored = scoreSlice(items, predictions, confidencePolicy);
+    const top1Misses = items.filter((item) => item.expected.kind === 'native' && !item.expected.accepted.includes(predictions.get(item.id).candidates[0]?.text));
+    const top5Misses = items.filter((item) => item.expected.kind === 'native' && !predictions.get(item.id).candidates.slice(0, 5).some((candidate) => item.expected.accepted.includes(candidate.text)));
+    const correctionMisses = items.filter((item) => item.expected.kind === 'native' && !(predictions.get(item.id).automatic.kind === 'native' && item.expected.accepted.includes(predictions.get(item.id).automatic.text)));
+    return [spellingClass, {
+      ...scored,
+      failureCaseIds: {
+        top1: top1Misses.map((item) => item.id).sort(compareText),
+        top5: top5Misses.map((item) => item.id).sort(compareText),
+        correction: correctionMisses.map((item) => item.id).sort(compareText),
+      },
+    }];
+  }));
+}
+
+function scoreMixedIntegrity(corpus, predictions) {
+  const mixedCases = corpus.cases.filter((item) => item.slice === 'mixed');
+  const lines = new Map();
+  for (const item of mixedCases) {
+    const lineId = item.context.lineId;
+    if (!lines.has(lineId)) lines.set(lineId, []);
+    lines.get(lineId).push(item);
+  }
+  const codeCases = mixedCases.filter((item) => item.region === 'code');
+  const exactCodeCases = codeCases.filter((item) => {
+    const automatic = predictions.get(item.id).automatic;
+    return automatic.kind === 'latin' && automatic.text === item.input;
+  });
+  const failedCodeCaseIds = codeCases.filter((item) => !exactCodeCases.includes(item)).map((item) => item.id).sort(compareText);
+  const exactLines = [...lines.values()].filter((items) => items.filter((item) => item.region === 'code').every((item) => exactCodeCases.includes(item))).length;
+  return {
+    lines: lines.size,
+    protectedCodeSpans: codeCases.length,
+    exactlyPreservedCodeSpans: exactCodeCases.length,
+    codeSpanPreservation: rate(exactCodeCases.length, codeCases.length),
+    linesWithAllAnnotatedCodeSpansPreserved: rate(exactLines, lines.size),
+    failedCodeCaseIds,
+    note: 'Checks the annotated protected spans represented by the offline corpus; host Markdown classification remains covered by AT-07/AT-15 host verification.',
   };
 }
 
@@ -1118,17 +1261,52 @@ export function evaluateCorpus(corpusInput, manifest, predictionInput) {
       version: manifest.trainingPackVersion,
       sha256: manifest.trainingPackSha256,
       rankingPolicy: manifest.rankingPolicy,
+      confidencePolicy: manifest.confidencePolicy,
     },
   });
+  const confidencePolicy = manifest.confidencePolicy ?? { metric: 'top1-score', threshold: null, calibrationSetId: null };
+  const pack = {
+    id: manifest.trainingPackId,
+    version: manifest.trainingPackVersion,
+    sha256: manifest.trainingPackSha256,
+  };
   const slices = {};
-  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions);
-  slices.all = scoreSlice(corpus.cases, predictions);
+  for (const slice of [...SLICES].sort()) slices[slice] = scoreSlice(corpus.cases.filter((item) => item.slice === slice), predictions, confidencePolicy);
+  slices.all = scoreSlice(corpus.cases, predictions, confidencePolicy);
+  const literalCases = corpus.cases.filter((item) => item.slice === 'literal');
+  slices.literal.byKind = Object.fromEntries([...LITERAL_KINDS].sort().map((kind) => [kind,
+    scoreSlice(literalCases.filter((item) => item.literalKind === kind), predictions, confidencePolicy),
+  ]));
+  slices.spellingClasses = scoreSpellingClasses(corpus.cases, predictions, confidencePolicy);
+  const targets = {
+    commonTop1: { target: 0.9, actual: slices.common.top1.rate },
+    commonTop5: { target: 0.98, actual: slices.common.top5.rate },
+    variantTop5: { target: 0.9, actual: slices.variant.top5.rate },
+  };
+  for (const target of Object.values(targets)) target.passed = target.actual !== null && target.actual >= target.target;
+  const targetsPassed = Object.values(targets).every((target) => target.passed);
   return {
     schemaVersion: 1,
+    reportKind: 'independent-holdout-evaluation',
     language: corpus.language,
     corpusId: corpus.id,
     corpusSha256: corpusDigest,
+    frozenAt: manifest.frozenAt,
+    pack,
     rankingPolicy: manifest.rankingPolicy,
+    confidencePolicy,
+    datasetProvenance: {
+      split: corpus.split,
+      sources: manifest.sources,
+      reviewerIds: manifest.reviewerIds,
+      counts: manifest.counts,
+      overlapAuditPassed: manifest.overlapAudit.passed,
+      overlapAudit: manifest.overlapAudit,
+    },
+    aggregation: 'Unweighted per-word accuracy: each common or variant case contributes one equally weighted word. Mixed results use one annotated span per case and also report protected-span integrity by line.',
+    targetAssessment: { targets, allTargetsPassed: targetsPassed },
+    nativeReviewerApproval: { status: 'pending', reviewers: [], reviewedAt: null, spellingClassesReviewed: [] },
+    finalHoldoutSignOff: false,
     denominatorDefinitions: {
       top1: 'Cases with at least one accepted native target; hit when the first ranked candidate exactly matches an accepted NFC target.',
       top5: 'Same denominator as top1; hit when any of the first five ranked candidates exactly matches an accepted NFC target.',
@@ -1137,7 +1315,9 @@ export function evaluateCorpus(corpusInput, manifest, predictionInput) {
       literalPreservation: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision preserves the exact original Roman input.',
       falseConversions: 'Cases whose adjudicated expected action is Latin; hit when the automatic decision is native text.',
       mixed: 'One scored case per annotated span; distinct source-line count is reported in the corpus manifest.',
+      confidenceAbstentions: 'Native-target cases whose automatic outcome remains exact Latin. Reasons distinguish missing candidates, an uncalibrated threshold, a below-threshold score, and an automatic-decision mismatch.',
     },
+    mixedContextIntegrity: scoreMixedIntegrity(corpus, predictions),
     slices,
   };
 }
@@ -1201,11 +1381,30 @@ export function combineEvaluationReports(reports) {
   const languages = Object.fromEntries([...byLanguage.entries()].sort(([left], [right]) => compareText(left, right)).map(([language, report]) => [language, {
     corpusId: report.corpusId,
     corpusSha256: report.corpusSha256,
+    frozenAt: report.frozenAt,
+    pack: report.pack,
     rankingPolicy: report.rankingPolicy,
+    confidencePolicy: report.confidencePolicy,
+    datasetProvenance: report.datasetProvenance,
+    targetAssessment: report.targetAssessment,
+    nativeReviewerApproval: report.nativeReviewerApproval ?? { status: 'pending', reviewers: [], reviewedAt: null, spellingClassesReviewed: [] },
     slices: report.slices,
   }]));
   const denominatorDefinitions = byLanguage.values().next().value.denominatorDefinitions;
-  return { schemaVersion: 1, denominatorDefinitions, languages };
+  const reportsWithTargets = [...byLanguage.values()].filter((report) => report.targetAssessment);
+  return {
+    schemaVersion: 1,
+    reportKind: 'independent-holdout-evaluation',
+    finalHoldoutSignOff: false,
+    targetAssessment: {
+      measuredLanguages: reportsWithTargets.length,
+      totalLanguages: LANGUAGES.size,
+      allLanguageTargetsPassed: reportsWithTargets.length === LANGUAGES.size && reportsWithTargets.every((report) => report.targetAssessment.allTargetsPassed),
+    },
+    nativeReviewerApproval: 'pending for all languages until failure review is recorded',
+    denominatorDefinitions,
+    languages,
+  };
 }
 
 export function calibrateThreshold(corpusInput, predictionInput, targetPrecision, packInput = null) {
@@ -1267,6 +1466,7 @@ export function freezeManifest(pack, calibrationInput, holdoutInput) {
       mixedScoredSpans: canonical.cases.filter((item) => item.slice === 'mixed').length,
       literalCases: canonical.cases.filter((item) => item.slice === 'literal').length,
       literalKinds: Object.fromEntries([...LITERAL_KINDS].sort().map((kind) => [kind, canonical.cases.filter((item) => item.literalKind === kind).length])),
+      spellingClasses: Object.fromEntries([...SPELLING_CLASSES].sort().map((spellingClass) => [spellingClass, canonical.cases.filter((item) => item.spellingClasses?.includes(spellingClass)).length])),
       totalScoredCases: canonical.cases.length,
     },
     calibrationSetId: calibration.id,
@@ -1275,6 +1475,12 @@ export function freezeManifest(pack, calibrationInput, holdoutInput) {
     trainingPackVersion: pack.packVersion,
     trainingPackSha256: sha256(`${canonicalStringify(canonicalPack(pack))}\n`),
     rankingPolicy: { id: pack.rankingPolicy.id, version: pack.rankingPolicy.version },
+    confidencePolicy: {
+      metric: pack.rankingPolicy.autoCommit.confidenceMetric,
+      targetPrecision: pack.rankingPolicy.autoCommit.targetPrecision,
+      threshold: pack.rankingPolicy.autoCommit.threshold,
+      calibrationSetId: pack.rankingPolicy.autoCommit.calibrationSetId,
+    },
     sources: canonical.sources.map((item) => ({ ...item })),
     reviewerIds: canonical.reviewers.map((item) => item.id),
     overlapAudit: overlap,

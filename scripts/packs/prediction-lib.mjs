@@ -1,12 +1,13 @@
 import { createLocalEngine } from '../../engine/local-engine.ts';
 import { compilePack, normalizeCorpus, predictionPackMetadata } from './lib.mjs';
 
-export function predictCorpus(packInput, corpusInput) {
+function predictOfflineCorpus(packInput, corpusInput, expectedSplit) {
   const compiled = compilePack(packInput);
   const pack = compiled.pack;
   const corpus = normalizeCorpus(corpusInput);
-  if (corpus.split !== 'calibration') throw new Error('offline validation predictions require a calibration corpus');
-  if (pack.language !== corpus.language) throw new Error('pack and validation languages must match');
+  if (corpus.split !== expectedSplit) throw new Error(`offline ${expectedSplit} predictions require a ${expectedSplit} corpus`);
+  if (expectedSplit === 'holdout') normalizeCorpus(corpusInput, { requireHoldoutCounts: true });
+  if (pack.language !== corpus.language) throw new Error('pack and evaluation languages must match');
   const engine = createLocalEngine([pack]);
   const rows = corpus.cases.map((item) => {
     if (item.slice === 'mixed' && item.region === 'code') {
@@ -27,4 +28,12 @@ export function predictCorpus(packInput, corpusInput) {
     pack: predictionPackMetadata(pack),
     rows,
   };
+}
+
+export function predictCorpus(packInput, corpusInput) {
+  return predictOfflineCorpus(packInput, corpusInput, 'calibration');
+}
+
+export function predictHoldoutCorpus(packInput, corpusInput) {
+  return predictOfflineCorpus(packInput, corpusInput, 'holdout');
 }
