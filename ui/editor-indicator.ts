@@ -55,6 +55,7 @@ function pauseTextFor(state: EditorState, session: SessionState): string | null 
 export function editorIndicator(state: EditorState, session: SessionState, packStatus?: string): EditorIndicator {
   const enabled = session.mode.enabled;
   const language = session.mode.language;
+  const localDataOnly = enabled && packStatus === "user-data";
   const resourcePause = enabled && packStatus === "preparing" ? "preparing language"
     : enabled && packStatus === "failed" ? "language pack failed; retry in settings"
       : enabled && packStatus === "unavailable" ? "language pack unavailable"
@@ -63,7 +64,8 @@ export function editorIndicator(state: EditorState, session: SessionState, packS
   const label = enabled ? LANGUAGE_LABELS[language] : "EN";
   const status = resourcePause === "preparing language" ? `${label} · preparing`
     : resourcePause ? `${label} · unavailable`
-      : pauseText ? `${label} · paused in ${pauseText}` : label;
+      : pauseText ? `${label} · paused in ${pauseText}`
+        : localDataOnly ? `${label} · local only` : label;
   const englishName = enabled ? LANGUAGE_NAMES[language] : "English";
   const title = pauseText
     ? resourcePause === "preparing language"
@@ -71,8 +73,10 @@ export function editorIndicator(state: EditorState, session: SessionState, packS
       : resourcePause
         ? `${englishName} — ${resourcePause}. Typing stays in Latin; retry from plugin settings when available.`
         : `${englishName} — paused in ${pauseText}. The note text is left unchanged here.`
-    : enabled
-      ? `${englishName} enabled for this editor. Click to switch to English.`
+    : enabled && localDataOnly
+      ? `${englishName} enabled for this editor. Only configured local overrides and rules are available while its bundled pack is unavailable.`
+      : enabled
+        ? `${englishName} enabled for this editor. Click to switch to English.`
       : `English (EN). Click to enable ${LANGUAGE_NAMES[language]}.`;
   return { enabled, language, label: status, pauseText, title };
 }

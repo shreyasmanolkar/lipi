@@ -3,6 +3,7 @@ import type { App } from "../host-api.ts";
 import type { Candidate } from "../engine/types.ts";
 import type { BypassGroup, NativeLanguage, PluginSettings } from "../settings.ts";
 import { BYPASS_GROUPS, LANGUAGES } from "../settings.ts";
+import { normalizeUserDictionary } from "../engine/user-dictionary.ts";
 import { LANGUAGE_LABELS } from "./editor-indicator.ts";
 import type PhoneticTypingPlugin from "../main.ts";
 import { BUNDLED_PACK_NOTICES } from "../engine/bundled-packs.ts";
@@ -145,7 +146,7 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
 
     containerEl.createEl("h3", { text: "Language packs" });
     containerEl.createEl("p", {
-      text: "Compiled packs are bundled with the plugin and work offline. While a pack is preparing, typing remains Latin. A failed pack stays disabled until you retry it here.",
+      text: "Compiled packs are bundled with the plugin and work offline. While a pack is preparing, bundled candidates stay unavailable; matching local overrides and rules remain available. A failed pack stays disabled until you retry it here.",
       cls: "lipi-pack-description",
     });
     this.packStatusEls.clear();
@@ -195,6 +196,44 @@ export class PhoneticTypingSettingsTab extends PluginSettingTab {
         toggle.setValue(settings.wikiAliasProse);
         toggle.onChange((value) => update((current) => ({ ...current, wikiAliasProse: value })));
       });
+
+    containerEl.createEl("h3", { text: "Local word overrides and phonetic rules" });
+    containerEl.createEl("p", {
+      text: "These entries run locally. Exact overrides and aliases take priority over bundled candidates; literal words keep their Latin spelling. Rules accept roman-map or orthographic-map entries and are evaluated within fixed per-word limits. This data is stored in plugin settings and may be copied by vault sync; it is ordinary plugin data, not encrypted secret storage.",
+      cls: "lipi-user-dictionary-description",
+    });
+    const dictionaryEditor = containerEl.createEl("textarea", { cls: "lipi-user-dictionary-editor" });
+    dictionaryEditor.setAttribute("aria-label", "Local word overrides, aliases, literal words, and phonetic rules JSON");
+    dictionaryEditor.spellcheck = false;
+    dictionaryEditor.value = JSON.stringify(settings.userDictionary, null, 2);
+    const dictionaryActions = new Setting(containerEl).setName("Local dictionary data");
+    dictionaryActions.addButton((button) => {
+      button.setButtonText("Validate and save");
+      button.setCta();
+      button.onClick(() => {
+        let dictionary;
+        try {
+          dictionary = normalizeUserDictionary(JSON.parse(dictionaryEditor.value));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "The dictionary data is invalid.";
+          new Notice(message);
+          return;
+        }
+        void this.plugin.updateSettings({ ...this.plugin.settings, userDictionary: dictionary })
+          .then(() => new Notice("Local dictionary saved. Active word sessions were cancelled."))
+          .catch(() => new Notice("Local dictionary is active for this session but could not be saved."));
+      });
+    });
+    const dictionaryExample = containerEl.createEl("details", { cls: "lipi-user-dictionary-example" });
+    dictionaryExample.createEl("summary", { text: "Show JSON example" });
+    const example = dictionaryExample.createEl("pre");
+    example.textContent = JSON.stringify({
+      schemaVersion: 1,
+      exactOverrides: [{ id: "hello-hi", language: "hi", raw: "namaste", native: "नमस्ते" }],
+      aliases: [{ id: "greeting-alias", language: "hi", alias: "namaskar", native: "नमस्ते" }],
+      literalWords: [{ id: "keep-api", language: "hi", raw: "api" }],
+      rules: [{ id: "q-to-ka", language: "hi", kind: "roman-map", from: "q", to: "क", priority: 10 }],
+    }, null, 2);
 
     new Setting(containerEl)
       .setName("Candidate popup")
