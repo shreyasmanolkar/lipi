@@ -97,6 +97,7 @@ Freeze and score Bengali's separate reviewed `calibration` corpus using the vali
 Each language and split is a separate JSON document (`split`: `train`, `calibration`, or `holdout`) with its own sources, proficient reviewers and scored cases. A case includes:
 
 - stable `id`, `slice` (`common`, `variant`, `mixed`, or `literal`), Roman `input` (ASCII letter groups with only internal apostrophes or hyphens), optional equivalence `groupId`, and one or more source-row references;
+- optional `spellingClasses`, a non-empty list drawn from `consonant-distinction`, `vowel-length`, `vowel-spelling`, `nasalization`, `conjunct`, `nukta`, `gemination`, `aspiration`, or `other`. Cases may carry multiple classes; class-specific denominators therefore overlap and must not be summed as corpus totals;
 - `expected.kind`: `native` with one or more accepted NFC targets, or `latin` for exact preservation;
 - review decisions and the same two-reviewer adjudication rule for disputed expected outputs;
 - `literalKind` (`name`, `english`, `unknown`) for the literal slice;
@@ -143,9 +144,9 @@ node scripts/packs/evaluate-validation.mjs \
 
 ## Prediction input and score denominators
 
-Predictions use `{ "schemaVersion": 1, "corpusId": "…", "pack": { "id": "…", "version": "…", "sha256": "…", "rankingPolicy": { "id": "…", "version": "…" } }, "rows": [...] }`. Use `predictionPackMetadata(packSource)` from `scripts/packs/lib.mjs` to create the descriptor. Evaluators reject a score file whose pack or ranking-policy identity does not match the frozen evaluation. Each case ID appears once. `candidates` are NFC native strings with confidence scores in `[0,1]`, at most five, sorted by score descending and then candidate text in Unicode code-point order. Evaluation rows also contain `automatic: { "kind": "native" | "latin", "text": "…" }`. Latin output must preserve the original input exactly to count as fallback.
+Predictions use `{ "schemaVersion": 1, "corpusId": "…", "pack": { "id": "…", "version": "…", "sha256": "…", "rankingPolicy": { "id": "…", "version": "…" }, "confidencePolicy": { "metric": "top1-score", "targetPrecision": 0.95, "threshold": 0.8, "calibrationSetId": "…" } }, "rows": [...] }`. Use `predictionPackMetadata(packSource)` from `scripts/packs/lib.mjs` to create the descriptor. Evaluators reject a score file whose pack, ranking-policy, or confidence-policy identity does not match the frozen evaluation. Each case ID appears once. `candidates` are NFC native strings with confidence scores in `[0,1]`, at most five, sorted by score descending and then candidate text in Unicode code-point order. Evaluation rows also contain `automatic: { "kind": "native" | "latin", "text": "…" }`. Latin output must preserve the original input exactly to count as fallback.
 
-The report is grouped by language and each corpus slice. It gives hit counts, denominators and rates:
+The report is grouped by language and each corpus slice. Common and variant scores are unweighted per-word accuracies: every case contributes one equally weighted word, rather than weighting by document or language. It gives hit counts, denominators and rates:
 
 | Metric | Denominator |
 | --- | --- |
@@ -188,6 +189,31 @@ node scripts/packs/evaluate-all.mjs --runs evaluation-runs.json --out report.jso
 The combined report keeps one denominator set per language and corpus slice; it does not average language rates together.
 
 Calibration precision uses all calibration cases above a proposed threshold, including expected Latin literals in the denominator. Coverage is selected cases divided by all calibration cases. The result is a candidate threshold only; a reviewer must record the approved threshold and calibration corpus ID in a new ranking-policy version before pack release. Holdout data is for final reporting and must not tune that threshold.
+
+## L26 · Independent final holdout evaluation
+
+L26 consumes a separate frozen `holdout` corpus after the pack and ranking policy are frozen. Use the canonical compiled `pack.json` staged for the standard install; its version and SHA-256 are recorded with predictions and reports. Retain the release build audit's `bundledPacks` entry and confirm its language, version, and SHA-256 match the evaluated pack. Run the evaluator offline. Keep the sealed holdout and generated predictions with the custodian's evaluation artifacts, not in training or validation inputs.
+
+```sh
+node scripts/packs/freeze.mjs \
+  --pack languages/hi/pack.json \
+  --calibration /secure/l26/hi/calibration.json \
+  --holdout /secure/l26/hi/holdout.json \
+  --out /secure/l26/hi/holdout.manifest.json
+pnpm run pack:predict-holdout -- \
+  --pack languages/hi/pack.json \
+  --corpus /secure/l26/hi/holdout.json \
+  --out /secure/l26/hi/holdout.predictions.json
+node scripts/packs/evaluate.mjs \
+  --corpus /secure/l26/hi/holdout.json \
+  --manifest /secure/l26/hi/holdout.manifest.json \
+  --predictions /secure/l26/hi/holdout.predictions.json \
+  --out /secure/l26/hi/holdout.report.json
+```
+
+Repeat with the exact installed pack asset and independent holdout for `mr`, `ta`, and `bn`, then combine the four reports with `evaluate-all.mjs`. The frozen manifest must have a passed training/calibration/holdout overlap audit. Reports retain dataset sources and licenses, corpus and pack hashes, reviewer IDs, slice denominators, named spelling-class breakdowns, and target assessment. `literal.byKind` separates names, English literals, and unknown spellings. Mixed results include annotated protected-code span and line counts. Each slice also includes top-candidate score summaries and score bands alongside abstention counts and reasons (no candidate, uncalibrated, below threshold, or decision mismatch).
+
+Review top-1/top-5 and correction failures by spelling class with proficient native reviewers. The report provides failure case IDs so the custodian can locate examples without placing raw inputs in a summary. Record reviewer IDs, date, classes reviewed, decisions, and rationale in the language quality report. This review explains failures; do not tune against the holdout. Any pack change must be developed and calibrated on separate data, and a changed pack requires a newly commissioned independent holdout. Passing automated targets is necessary but does not set `finalHoldoutSignOff` to true; native reviewer approval and installed-host evidence remain separate release gates.
 
 ## Local candidate engine
 
