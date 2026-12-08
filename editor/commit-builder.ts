@@ -21,7 +21,7 @@ import {
 type SessionField = ReturnType<typeof createSessionField>;
 type CommitView = Pick<CMEditorView, "state" | "dispatch">;
 
-export const pluginOrigin = Annotation.define<"commit" | "owned-input" | "provisional-period" | "recovery">();
+export const pluginOrigin = Annotation.define<"commit" | "owned-input" | "provisional-period" | "recovery" | "speech">();
 
 const syntaxCancellation = /[`\[\]{}$<>#\\*_~|/@=]/u;
 

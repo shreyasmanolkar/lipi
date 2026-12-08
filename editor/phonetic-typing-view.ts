@@ -1,6 +1,6 @@
 import type { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "./cm-view.ts";
-import { markdownContextField } from "./context.ts";
+import { classifyMarkdownContext, markdownContextField } from "./context.ts";
 import type { NativeLanguage, PluginSettings } from "../settings.ts";
 import { editorIndicator, type EditorIndicator } from "../ui/editor-indicator.ts";
 import type { LocalEngine } from "../engine/types.ts";
@@ -11,6 +11,8 @@ import { canRevertLastConversion, revertLastConversion } from "./commit-builder.
 import { candidateTooltipExtension } from "./candidate-tooltip.ts";
 import { mobileControlsExtension } from "./mobile-controls.ts";
 import { vimModeGuardExtension, allowsTransliteration, vimModeForView } from "./vim-mode.ts";
+import { buildSpeechInsertionTransaction, type SpeechInsertionTarget } from "../speech/insertion.ts";
+import type { EditorView as CMEditorView } from "@codemirror/view";
 import {
   allowedMode,
   cancelSession,
@@ -43,6 +45,8 @@ export class EditorSessions {
   private readonly hostApiVersion: string;
   private readonly engine: LocalEngine;
   private onChange?: () => void;
+  private onSpeechTargetInvalidated?: (view: CMEditorView) => void;
+  private speechCommitInProgress = false;
   private unsubscribeEngineStatus?: () => void;
   readonly field: ReturnType<typeof createSessionField>;
   readonly extension;
@@ -94,10 +98,15 @@ export class EditorSessions {
         };
         syncPackOwner();
         return {
-          update: () => { syncPackOwner(); this.onChange?.(); },
+          update: () => {
+            if (!this.speechCommitInProgress) this.onSpeechTargetInvalidated?.(view as CMEditorView);
+            syncPackOwner();
+            this.onChange?.();
+          },
           destroy: () => {
             resourceEngine.setOwner?.(resourceOwner, null);
             unregister();
+            if (!this.speechCommitInProgress) this.onSpeechTargetInvalidated?.(view as CMEditorView);
           },
         };
       }),
@@ -124,6 +133,67 @@ export class EditorSessions {
 
   setOnChange(callback: (() => void) | undefined): void {
     this.onChange = callback;
+  }
+
+  setOnSpeechTargetInvalidated(callback: ((view: CMEditorView) => void) | undefined): void {
+    this.onSpeechTargetInvalidated = callback;
+  }
+
+  captureSpeechTarget(): SpeechInsertionTarget | null {
+    const view = this.activeSessionView() as CMEditorView | undefined;
+    const state = view?.state;
+    const session = state?.field(this.field, false);
+    if (!view || !state || !session || state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return null;
+    const position = state.selection.main.head;
+    if (classifyMarkdownContext(state, { from: position, to: position }).kind !== "prose") return null;
+    const editor = this.ownership.editorOf(state);
+    if (!editor) return null;
+    return {
+      view,
+      doc: state.doc,
+      editor,
+      file: session.file,
+      from: position,
+      to: position,
+      language: session.mode.enabled ? session.mode.language : this.settings.defaultLanguage,
+      modeEnabled: session.mode.enabled,
+      modeLanguage: session.mode.language,
+    };
+  }
+
+  isSpeechTargetCurrent(target: SpeechInsertionTarget): boolean {
+    const view = target.view;
+    if (!this.views.has(view) || this.ownership.activeEditor() !== target.editor || this.ownership.editorOf(view.state) !== target.editor) return false;
+    const state = view.state;
+    const session = state.field(this.field, false);
+    return Boolean(session && !state.readOnly && session.file === target.file && state.doc === target.doc &&
+      state.selection.ranges.length === 1 && state.selection.main.empty &&
+      state.selection.main.anchor === target.from && state.selection.main.head === target.to &&
+      session.mode.enabled === target.modeEnabled && session.mode.language === target.modeLanguage &&
+      (session.mode.enabled ? session.mode.language : this.settings.defaultLanguage) === target.language &&
+      classifyMarkdownContext(state, { from: target.from, to: target.to }).kind === "prose");
+  }
+
+  commitSpeechTarget(target: SpeechInsertionTarget, transcript: string): boolean {
+    if (!this.isSpeechTargetCurrent(target)) return false;
+    const transaction = buildSpeechInsertionTransaction(target, transcript);
+    if (!transaction) return false;
+    this.speechCommitInProgress = true;
+    try {
+      target.view.dispatch(transaction);
+      return true;
+    } finally {
+      this.speechCommitInProgress = false;
+    }
+  }
+
+  focusSpeechTarget(target: SpeechInsertionTarget): void {
+    if (this.views.has(target.view) && this.ownership.activeEditor() === target.editor &&
+        this.ownership.editorOf(target.view.state) === target.editor) target.view.focus();
+  }
+
+  canCaptureSpeechActive(): boolean {
+    return this.captureSpeechTarget() !== null;
   }
 
   activeIndicator(expected?: SessionView): EditorIndicator | null {
@@ -278,6 +348,7 @@ export class EditorSessions {
 
   dispose(): void {
     this.disposed = true;
+    this.onSpeechTargetInvalidated = undefined;
     for (const view of this.views) view.dispatch({ effects: cancelSession.of(null) });
     this.views.clear();
     this.unsubscribeEngineStatus?.();
