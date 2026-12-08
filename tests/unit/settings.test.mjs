@@ -8,6 +8,7 @@ import {
   serializeSettingsData,
   validateSettings,
 } from "../../settings.ts";
+import { createEmptyUserDictionary } from "../../engine/user-dictionary.ts";
 
 test("fresh install uses English per-pane defaults and protects every bypass group", () => {
   const loaded = loadSettingsData(null);
@@ -45,7 +46,7 @@ test("version zero settings migrate and keep the prior record as a recovery copy
   assert.deepEqual(loaded.recoveryData, legacy);
 
   const saved = serializeSettingsData(loaded.settings, loaded.recoveryData);
-  assert.equal(saved.schemaVersion, 1);
+  assert.equal(saved.schemaVersion, 2);
   assert.deepEqual(saved.recoveryData, legacy);
   assert.equal(loadSettingsData(saved).source, "current");
 });
@@ -99,13 +100,21 @@ test("settings validation rejects unknown fields, duplicate languages, and an un
   );
 });
 
-test("stored version-one settings without the alias preference retain safe defaults", () => {
+test("stored version-one settings migrate to schema two and retain the old envelope as backup", () => {
   const { wikiAliasProse, ...oldSettings } = createDefaultSettings();
   assert.equal(wikiAliasProse, false);
-  const loaded = loadSettingsData({ schemaVersion: 1, settings: oldSettings });
-  assert.equal(loaded.source, "current");
+  const { userDictionary, ...versionOneSettings } = oldSettings;
+  assert.deepEqual(userDictionary, createEmptyUserDictionary());
+  const versionOne = { schemaVersion: 1, settings: versionOneSettings };
+  const loaded = loadSettingsData(versionOne);
+  assert.equal(loaded.source, "migrated");
+  assert.equal(loaded.needsSave, true);
   assert.equal(loaded.settings.wikiAliasProse, false);
+  assert.deepEqual(loaded.settings.userDictionary, createEmptyUserDictionary());
+  assert.deepEqual(loaded.recoveryData, versionOne);
   assert.equal(validateSettings({ ...loaded.settings, wikiAliasProse: "yes" }), undefined);
-  assert.equal(loadSettingsData(serializeSettingsData({ ...loaded.settings, wikiAliasProse: true }))
-    .settings.wikiAliasProse, true);
+  const saved = serializeSettingsData({ ...loaded.settings, wikiAliasProse: true }, loaded.recoveryData);
+  assert.equal(saved.schemaVersion, 2);
+  assert.deepEqual(loadSettingsData(saved).recoveryData, versionOne);
+  assert.equal(loadSettingsData(saved).settings.wikiAliasProse, true);
 });

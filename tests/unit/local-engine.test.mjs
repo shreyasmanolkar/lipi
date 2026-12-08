@@ -4,8 +4,10 @@ import {
   assessPackConfidence,
   createLocalEngine,
   createPackRegistry,
+  createUserDictionaryEngine,
   LOCAL_ENGINE_LIMITS,
 } from '../../engine/local-engine.ts';
+import { createEmptyUserDictionary, normalizeUserDictionary } from '../../engine/user-dictionary.ts';
 
 const REVIEW = {
   reviewers: [{ reviewerId: 'synthetic-reviewer', decision: 'approve', reviewedAt: '2026-12-07T00:00:00Z' }],
@@ -244,5 +246,92 @@ test('token bound counts Unicode code points and keeps overlong or non-ASCII inp
   const maximumToken = 'a'.repeat(64);
   const boundaryEngine = createLocalEngine([buildPack({ entries: [entry('max-token', 'अधिकतम', [alias(maximumToken)])] })]);
   assert.equal(boundaryEngine.suggest(token(maximumToken))[0].text, 'अधिकतम');
+});
+
+test('user exact overrides and aliases outrank all pack candidates and can commit offline', () => {
+  const dictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [{ id: 'ram-personal', language: 'hi', raw: 'ram', native: 'राम' }],
+    aliases: [{ id: 'ram-spelling', language: 'hi', alias: 'raam', native: 'राम' }],
+  });
+  const engine = createLocalEngine([buildPack({ entries: [entry('pack-ram', 'रम', [alias('ram')])] })], dictionary);
+
+  const result = engine.suggestDetailed(token('RAM'));
+  assert.deepEqual(result.candidates.map((candidate) => [candidate.text, candidate.source]), [['राम', 'override']]);
+  assert.equal(result.literalFallback.text, 'RAM');
+  assert.equal(engine.suggest(token('raam'))[0].text, 'राम');
+  assert.equal(engine.assessConfidence('hi', result.candidates).canAutoCommit, true);
+  assert.equal(engine.canAutoCommit(token('ram'), result.candidates[0]), true);
+});
+
+test('literal word overrides suppress exact, fuzzy, and rules while preserving the Latin fallback', () => {
+  const dictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    literalWords: [{ id: 'keep-ram', language: 'hi', raw: 'ram' }],
+  });
+  const engine = createLocalEngine([buildPack({
+    entries: [entry('pack-ram', 'राम', [alias('ram')])],
+    rules: [{ id: 'ram-rule', kind: 'roman-map', from: 'ram', to: 'रम', priority: 1 }],
+  })], dictionary);
+  const result = engine.suggestDetailed(token('RAM'));
+
+  assert.deepEqual(result.candidates, []);
+  assert.equal(result.literalFallback.text, 'RAM');
+  assert.equal(engine.assessConfidence('hi', result.candidates).canAutoCommit, false);
+});
+
+test('user phonetic rules compose with pack rules and stay within the shared expansion budget', () => {
+  const dictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    rules: [{ id: 'a-matra', language: 'hi', kind: 'roman-map', from: 'a', to: 'ा', priority: 10 }],
+  });
+  const engine = createLocalEngine([buildPack({
+    entries: [entry('unrelated', 'अलग', [alias('unrelated')])],
+    rules: [{ id: 'k-consonant', kind: 'roman-map', from: 'k', to: 'क', priority: 10 }],
+  })], dictionary);
+  const joined = engine.suggest(token('ka'));
+  assert.equal(joined.some((candidate) => candidate.text === 'का' && candidate.source === 'rules'), true);
+
+  const alternatives = Array.from({ length: 100 }, (_, index) => ({
+    id: `x-${String(index).padStart(3, '0')}`,
+    language: 'hi',
+    kind: 'roman-map',
+    from: 'x',
+    to: indicCode(index),
+    priority: index,
+  }));
+  const bounded = createUserDictionaryEngine('hi', normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    rules: alternatives,
+  })).suggestDetailed(token('x'));
+  assert.equal(bounded.expansions <= LOCAL_ENGINE_LIMITS.expansions, true);
+  assert.equal(bounded.ruleCandidates <= LOCAL_ENGINE_LIMITS.beamWidth, true);
+  assert.equal(bounded.candidates.length <= LOCAL_ENGINE_LIMITS.nativeCandidates, true);
+});
+
+test('custom rules do not inherit auto-commit confidence from bundled calibration', () => {
+  const dictionary = normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    rules: [{ id: 'custom-x', language: 'hi', kind: 'roman-map', from: 'x', to: 'क', priority: 1 }],
+  });
+  const engine = createLocalEngine([buildPack({
+    entries: [entry('unrelated', 'अलग', [alias('unrelated')])],
+    threshold: 0.5,
+    calibrationSetId: 'synthetic-calibration',
+  })], dictionary);
+  const [candidate] = engine.suggest(token('x'));
+  assert.equal(candidate.source, 'rules');
+  assert.equal(engine.assessConfidence('hi', [candidate]).canAutoCommit, false);
+  assert.equal(engine.canAutoCommit(token('x'), candidate), false);
+});
+
+test('user exact overrides and rules work without a bundled language pack', () => {
+  const engine = createUserDictionaryEngine('hi', normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [{ id: 'namaste', language: 'hi', raw: 'namaste', native: 'नमस्ते' }],
+    rules: [{ id: 'q', language: 'hi', kind: 'roman-map', from: 'q', to: 'क', priority: 1 }],
+  }));
+  assert.equal(engine.suggest(token('namaste'))[0].text, 'नमस्ते');
+  assert.equal(engine.suggest(token('q'))[0].text, 'क');
 });
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { LocalDiagnostics } from '../../engine/diagnostics.ts';
 import { createLocalEngine, createPreparedLocalEngine } from '../../engine/local-engine.ts';
 import { createManagedLocalEngine } from '../../engine/pack-runtime.ts';
+import { createEmptyUserDictionary, normalizeUserDictionary } from '../../engine/user-dictionary.ts';
 
 const REVIEW = { reviewers: [{ reviewerId: 'synthetic-reviewer', decision: 'approve', reviewedAt: '2026-12-08T00:00:00Z' }] };
 const PRIORS = {
@@ -176,4 +177,23 @@ test('diagnostics are opt-in aggregate-only and clear on disable', () => {
   engine.suggestDetailed({ language: 'hi', raw: 'namaste', limit: 5 });
   engine.setDiagnosticsEnabled(false);
   assert.deepEqual(JSON.parse(engine.diagnosticsPreview()).events, []);
+});
+
+test('user dictionary lookups remain local and available before a pack exists', () => {
+  const engine = createManagedLocalEngine([]);
+  engine.setUserDictionary(normalizeUserDictionary({
+    ...createEmptyUserDictionary(),
+    exactOverrides: [{ id: 'custom-word', language: 'hi', raw: 'namaste', native: 'नमस्ते' }],
+    literalWords: [{ id: 'keep-api', language: 'hi', raw: 'api' }],
+    rules: [{ id: 'q-rule', language: 'hi', kind: 'roman-map', from: 'q', to: 'क', priority: 5 }],
+  }));
+
+  assert.equal(engine.status('hi').status, 'unavailable');
+  assert.equal(engine.userDataReady('hi'), true);
+  const custom = engine.suggestDetailed({ language: 'hi', raw: 'NAMASTE', limit: 5 });
+  assert.deepEqual(custom.candidates.map((candidate) => [candidate.text, candidate.source]), [['नमस्ते', 'override']]);
+  assert.equal(engine.canAutoCommit({ language: 'hi', raw: 'namaste', limit: 5 }, custom.candidates[0]), true);
+  assert.deepEqual(engine.suggest({ language: 'hi', raw: 'api', limit: 5 }), []);
+  assert.equal(engine.suggest({ language: 'hi', raw: 'q', limit: 5 })[0].text, 'क');
+  engine.dispose();
 });
