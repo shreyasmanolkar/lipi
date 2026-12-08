@@ -210,5 +210,5 @@ console.info(`Production bundle written to ${outputFile}`);
 console.info(`Bundle audit passed: ${JSON.stringify(audit)}`);
 if (bundledPacks.length !== packLanguages.length) {
   const missing = packLanguages.filter((language) => !bundledPackBytes.has(language));
-  console.warn(`No compiled release asset found for: ${missing.join(", ")}. Those languages remain Latin-only.`);
+  console.warn(`No compiled release asset found for: ${missing.join(", ")}. Built-in candidates are unavailable; local user overrides and rules remain usable.`);
 }

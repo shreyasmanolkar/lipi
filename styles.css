@@ -218,6 +218,21 @@
 	font-size: var(--font-smaller, 0.85em);
 }
 
+.lipi-user-dictionary-editor {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 18rem;
+  margin: 0.5rem 0;
+  font-family: var(--font-monospace);
+  white-space: pre;
+}
+
+.lipi-user-dictionary-example pre {
+  max-height: 20rem;
+  overflow: auto;
+}
+
 .lipi-mobile-toggle:focus-visible,
 .lipi-mobile-chooser:focus-visible,
 .lipi-practice-choice:focus-visible,

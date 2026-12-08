@@ -1,4 +1,7 @@
-export const SETTINGS_SCHEMA_VERSION = 1;
+import { createEmptyUserDictionary, validateUserDictionary } from "./engine/user-dictionary.ts";
+import type { UserDictionary } from "./engine/user-dictionary.ts";
+
+export const SETTINGS_SCHEMA_VERSION = 2;
 
 export const LANGUAGES = ["en", "hi", "mr", "ta", "bn"] as const;
 export type Language = (typeof LANGUAGES)[number];
@@ -29,6 +32,7 @@ export interface PluginSettings {
   bypassGroups: Record<BypassGroup, boolean>;
   wikiAliasProse: boolean;
   diagnostics: boolean;
+  userDictionary: UserDictionary;
 }
 
 export interface LoadedSettings {
@@ -57,6 +61,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   },
   wikiAliasProse: false,
   diagnostics: false,
+  userDictionary: createEmptyUserDictionary(),
 };
 
 export function createDefaultSettings(): PluginSettings {
@@ -64,6 +69,7 @@ export function createDefaultSettings(): PluginSettings {
     ...DEFAULT_SETTINGS,
     enabledLanguages: [...DEFAULT_SETTINGS.enabledLanguages],
     bypassGroups: { ...DEFAULT_SETTINGS.bypassGroups },
+    userDictionary: createEmptyUserDictionary(),
   };
 }
 
@@ -93,8 +99,9 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
     "bypassGroups",
     "wikiAliasProse",
     "diagnostics",
+    "userDictionary",
   ] as const;
-  if (!hasOnlyKeys(value, expectedKeys) || expectedKeys.some((key) => key !== "wikiAliasProse" && !(key in value))) return undefined;
+  if (!hasOnlyKeys(value, expectedKeys) || expectedKeys.some((key) => !(key in value))) return undefined;
 
   if (!isLanguage(value.defaultLanguage) || value.defaultLanguage === "en") return undefined;
   if (!Array.isArray(value.enabledLanguages) || value.enabledLanguages.length === 0) return undefined;
@@ -107,8 +114,9 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
   if (typeof value.candidateNavigationKeys !== "boolean") return undefined;
   if (value.candidateNumberMode !== "after-navigation" && value.candidateNumberMode !== "direct") return undefined;
   if (typeof value.smartBackspace !== "boolean" || typeof value.diagnostics !== "boolean") return undefined;
-
-  if ("wikiAliasProse" in value && typeof value.wikiAliasProse !== "boolean") return undefined;
+  if (typeof value.wikiAliasProse !== "boolean") return undefined;
+  const userDictionary = validateUserDictionary(value.userDictionary);
+  if (!userDictionary) return undefined;
 
   const bypassGroups = value.bypassGroups;
   if (!isRecord(bypassGroups) || !hasOnlyKeys(bypassGroups, BYPASS_GROUPS)) return undefined;
@@ -126,8 +134,9 @@ export function validateSettings(value: unknown): PluginSettings | undefined {
     bypassGroups: Object.fromEntries(
       BYPASS_GROUPS.map((group) => [group, bypassGroups[group]]),
     ) as Record<BypassGroup, boolean>,
-    wikiAliasProse: value.wikiAliasProse === true,
+    wikiAliasProse: value.wikiAliasProse,
     diagnostics: value.diagnostics,
+    userDictionary,
   };
 }
 
@@ -189,6 +198,17 @@ export function loadSettingsData(data: unknown): LoadedSettings {
         ...(hasRecoveryData ? { recoveryData: data.recoveryData } : {}),
         needsSave: false,
       };
+    }
+  }
+
+  if (isRecord(data) && data.schemaVersion === 1 && hasOnlyKeys(data, ["schemaVersion", "settings", "recoveryData"])) {
+    const oldSettings = data.settings;
+    const settings = isRecord(oldSettings)
+      ? validateSettings({ ...oldSettings, wikiAliasProse: oldSettings.wikiAliasProse ?? false,
+        userDictionary: createEmptyUserDictionary() })
+      : undefined;
+    if (settings) {
+      return { settings, source: "migrated", recoveryData: data, needsSave: true };
     }
   }
 

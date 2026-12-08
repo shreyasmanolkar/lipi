@@ -2,7 +2,7 @@
 
 Phonetic Typing is an offline-first phonetic typing plugin for [Obsidian](https://obsidian.md). It is designed to let people enter Latin spellings, choose a native-script candidate, and preserve Markdown structure and English text.
 
-> **Status: development only; no public release is available.** This checkout has editor controls and a local candidate pipeline, but no cleared language packs. Hindi, Marathi, Tamil, and Bengali are Latin-only in the current build. The desktop/mobile compatibility matrix, installed-build offline and privacy checks, language-quality sign-off, and beta remain open. Do not use this development build on a personal vault; use the synthetic vault and wait for a versioned release with published evidence.
+> **Status: development only; no public release is available.** This checkout has editor controls and a local candidate pipeline, but no cleared language packs. Built-in candidates are unavailable for Hindi, Marathi, Tamil, and Bengali; user-defined exact overrides and rules can still work offline. The desktop/mobile compatibility matrix, installed-build offline and privacy checks, language-quality sign-off, and beta remain open. Do not use this development build on a personal vault; use the synthetic vault and wait for a versioned release with published evidence.
 
 ## What Lipi is planned to do
 
@@ -10,6 +10,7 @@ Phonetic Typing is an offline-first phonetic typing plugin for [Obsidian](https:
 - Convert a word at a typing boundary, with controls to choose a candidate or keep the original Latin spelling.
 - Keep language and typing state scoped to each editor pane by default.
 - Work offline from first use, without requiring an account or sending typing to a service.
+- Use local exact overrides, alternate spellings, literal-word exceptions, and bounded phonetic rules from the settings tab. These entries remain in ordinary plugin data and may be copied by vault sync.
 - Leave protected Markdown, code, links, identifiers, and native IME composition to the editor unchanged.
 
 The planned language profiles are separate Hindi and Marathi profiles, Tamil, and Bengali. None is release-supported until its licensed pack and independent quality review pass. Mobile controls exist in the code, but physical keyboard, IME, accessibility, and host compatibility checks remain open. Speech is a later phase; cloud suggestions are deferred and require a separate scope decision.
@@ -39,7 +40,7 @@ pnpm run test:cm6
 pnpm run build
 ```
 
-`pnpm run build` type-checks the source, embeds any reviewed compiled packs staged at `languages/{hi,mr,ta,bn}/pack.json` (including their `NOTICE.txt` attributions), emits `main.js`, and audits the production bundle. Those assets are embedded in the ordinary `main.js` install artifact, so runtime initialization uses no network or extra asset fetch. The audit fails if Node or Electron runtime imports, bundled Obsidian/CM6/Lezer modules, unapproved external imports, remote resource references, a bundle over 8 MiB, or inconsistent manifest/version mappings are found. If a pack asset is absent, the build reports that language as Latin-only; this repository currently has no cleared release packs. The plugin imports host modules through Obsidian's editor-extension registration path; those modules stay external so the host owns their runtime identity.
+`pnpm run build` type-checks the source, embeds any reviewed compiled packs staged at `languages/{hi,mr,ta,bn}/pack.json` (including their `NOTICE.txt` attributions), emits `main.js`, and audits the production bundle. Those assets are embedded in the ordinary `main.js` install artifact, so runtime initialization uses no network or extra asset fetch. The audit fails if Node or Electron runtime imports, bundled Obsidian/CM6/Lezer modules, unapproved external imports, remote resource references, a bundle over 8 MiB, or inconsistent manifest/version mappings are found. If a pack asset is absent, the build reports bundled candidates as unavailable for that language; this repository currently has no cleared release packs, though local user overrides and rules remain usable. The plugin imports host modules through Obsidian's editor-extension registration path; those modules stay external so the host owns their runtime identity.
 
 The disposable vault under [tests/fixtures/vault](tests/fixtures/vault) contains synthetic Markdown only. Build the plugin, copy the fixture and install the output into a temporary vault:
 

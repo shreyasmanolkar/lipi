@@ -7,7 +7,8 @@ This file records public changes. No public release has been published; package 
 ### In development
 
 - Added per-editor language and mode state, candidate controls, recovery actions, settings onboarding, and a bundled local engine interface.
-- Added deterministic pack compilation and release-bundle auditing. No reviewed production language pack is currently staged, so the development build keeps input in Latin for all language profiles.
+- Added deterministic pack compilation and release-bundle auditing. No reviewed production language pack is currently staged, so built-in candidates are unavailable for all language profiles.
+- Added versioned local exact overrides, aliases, literal-word exceptions, and validated bounded phonetic rules. User-defined data runs offline and is stored in ordinary plugin settings.
 - Added synthetic editor-integrity, compatibility, performance, privacy, language-review, and beta procedures.
 
 ### Release limitations
