@@ -1,8 +1,10 @@
 import { PackRegistryBuilder } from "./registry.ts";
-import { createPreparedLocalEngine, PackIndexBuilder } from "./local-engine.ts";
+import { createPreparedLocalEngine, createUserDictionaryEngine, PackIndexBuilder } from "./local-engine.ts";
 import { LocalDiagnostics, monotonicNow } from "./diagnostics.ts";
 import { literalFallback } from "./local-engine.ts";
 import type { Candidate, CandidateGeneration, ConfidenceAssessment, LanguageId, LocalEngine, RuntimePack, TokenRequest } from "./types.ts";
+import { createEmptyUserDictionary, normalizeUserDictionary } from "./user-dictionary.ts";
+import type { UserDictionary } from "./user-dictionary.ts";
 
 export type PackRuntimeStatus = "unavailable" | "idle" | "preparing" | "ready" | "failed";
 
@@ -15,12 +17,14 @@ export interface PackStatus {
 export interface ManagedLocalEngine extends LocalEngine {
   readonly diagnostics: LocalDiagnostics;
   status(language: LanguageId): PackStatus;
+  userDataReady(language: LanguageId): boolean;
   setOwner(owner: object, language: LanguageId | null): void;
   retry(language: LanguageId): boolean;
   onStatusChange(callback: () => void): () => void;
   setDiagnosticsEnabled(enabled: boolean): void;
   clearDiagnostics(): void;
   diagnosticsPreview(): string;
+  setUserDictionary(dictionary: UserDictionary): void;
   dispose(): void;
 }
 
@@ -72,6 +76,19 @@ export function createManagedLocalEngine(
   }]));
   const owners = new Map<object, LanguageId>();
   const observers = new Set<() => void>();
+  let userDictionary = createEmptyUserDictionary();
+  let userEngines = new Map<LanguageId, LocalEngine>();
+  let userDataLanguages = new Set<LanguageId>();
+  const rebuildUserEngines = (): void => {
+    userEngines = new Map(LANGUAGES.map((language) => [language, createUserDictionaryEngine(language, userDictionary)]));
+    userDataLanguages = new Set([
+      ...userDictionary.exactOverrides.map((item) => item.language),
+      ...userDictionary.aliases.map((item) => item.language),
+      ...userDictionary.literalWords.map((item) => item.language),
+      ...userDictionary.rules.map((item) => item.language),
+    ]);
+  };
+  rebuildUserEngines();
   let disposed = false;
 
   const notify = (): void => {
@@ -139,6 +156,7 @@ export function createManagedLocalEngine(
             ? options.engineFactory(state.pack!, state.builder)
             : createPreparedLocalEngine(state.pack!, state.builder.build());
           if (disposed || state.generation !== generation || (activeOwners(language) === 0 && !state.allowUnowned)) return;
+          engine.configureUserDictionary?.(userDictionary);
           state.engine = engine;
           state.builder = undefined;
           state.allowUnowned = false;
@@ -187,7 +205,8 @@ export function createManagedLocalEngine(
     });
   };
 
-  const readyEngine = (language: LanguageId): LocalEngine | undefined => states.get(language)?.engine;
+  const readyEngine = (language: LanguageId): LocalEngine | undefined => states.get(language)?.engine ?? userEngines.get(language);
+  const userDataReady = (language: LanguageId): boolean => userDataLanguages.has(language);
   const runLookup = (request: TokenRequest, operation: (engine: LocalEngine) => CandidateGeneration): CandidateGeneration => {
     const fallback = literalFallback(typeof request?.raw === "string" ? request.raw : "");
     const engine = request ? readyEngine(request.language) : undefined;
@@ -207,6 +226,7 @@ export function createManagedLocalEngine(
   const api: ManagedLocalEngine = {
     diagnostics,
     status,
+    userDataReady,
     setOwner,
     retry(language) {
       const state = states.get(language)!;
@@ -227,6 +247,12 @@ export function createManagedLocalEngine(
       return () => observers.delete(callback);
     },
     setDiagnosticsEnabled(enabled) { diagnostics.setEnabled(enabled); },
+    setUserDictionary(dictionary) {
+      userDictionary = normalizeUserDictionary(dictionary);
+      rebuildUserEngines();
+      for (const state of states.values()) state.engine?.configureUserDictionary?.(userDictionary);
+    },
+    configureUserDictionary(dictionary) { api.setUserDictionary(dictionary); },
     clearDiagnostics() { diagnostics.clear(); },
     diagnosticsPreview() { return diagnostics.preview(); },
     dispose() {
@@ -260,7 +286,6 @@ export function createManagedLocalEngine(
       const engine = readyEngine(request.language);
       if (!engine) return false;
       const result = runLookup(request, (ready) => ready.suggestDetailed(request));
-      if (states.get(request.language)!.status !== "ready") return false;
       try {
         const assessment = engine.assessConfidence(request.language, result.candidates);
         const top = result.candidates[0];

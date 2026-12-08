@@ -71,7 +71,7 @@ function validNativeFragment(value: string, language: LanguageId, maxCodePoints 
   return true;
 }
 
-function normalizeNativeFragment(value: unknown, language: LanguageId): string | null {
+export function normalizeNativeRuleFragment(value: unknown, language: LanguageId): string | null {
   if (typeof value !== 'string' || hasUnpairedSurrogate(value)) return null;
   const normalized = value.normalize('NFC');
   return validNativeFragment(normalized, language) ? normalized : null;
@@ -201,14 +201,14 @@ function* parsePackWork(input: unknown): Generator<void, RuntimePack> {
     ruleIds.add(ruleValue.id);
     if ([...ruleValue.from].length > MAX_RULE_TEXT_CODE_POINTS || [...ruleValue.to].length > MAX_RULE_TEXT_CODE_POINTS) throw new Error(`pack ${input.id} rule ${ruleIndex} exceeds the rule text bound`);
     if (ruleValue.kind === 'roman-map') {
-      const nativeOutput = normalizeNativeFragment(ruleValue.to, language);
+      const nativeOutput = normalizeNativeRuleFragment(ruleValue.to, language);
       if (!/^[A-Za-z]+$/.test(ruleValue.from) || nativeOutput === null) throw new Error(`pack ${input.id} roman rule ${ruleIndex} has malformed output`);
       rules.push(Object.freeze({ id: ruleValue.id, kind: ruleValue.kind, from: ruleValue.from, to: nativeOutput, priority: ruleValue.priority as number }));
       yield;
       continue;
     }
-    const nativeFrom = normalizeNativeFragment(ruleValue.from, language);
-    const nativeTo = normalizeNativeFragment(ruleValue.to, language);
+    const nativeFrom = normalizeNativeRuleFragment(ruleValue.from, language);
+    const nativeTo = normalizeNativeRuleFragment(ruleValue.to, language);
     if (nativeFrom === null || nativeTo === null) {
       throw new Error(`pack ${input.id} orthographic rule ${ruleIndex} has malformed output`);
     }

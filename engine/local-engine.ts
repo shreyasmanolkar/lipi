@@ -13,6 +13,11 @@ import type {
   RuntimeRule,
   TokenRequest,
 } from './types.ts';
+import {
+  createEmptyUserDictionary,
+  normalizeUserDictionary,
+} from './user-dictionary.ts';
+import type { UserDictionary } from './user-dictionary.ts';
 
 export const LOCAL_ENGINE_LIMITS = Object.freeze({
   nativeCandidates: 5,
@@ -56,6 +61,15 @@ export interface PackIndexes {
   readonly fuzzy: FuzzyNode;
   readonly romanRules: RuleNode;
   readonly orthographicRules: readonly RuntimeRule[];
+}
+
+interface UserIndexes {
+  readonly overrides: ReadonlyMap<string, { readonly id: string; readonly native: string }>;
+  readonly literalWords: ReadonlySet<string>;
+  readonly aliasPrefixes: ReadonlySet<string>;
+  readonly romanRules: RuleNode;
+  readonly orthographicRules: readonly RuntimeRule[];
+  readonly hasRules: boolean;
 }
 
 /** Incrementally build one pack's lookup structures without monopolizing the editor thread. */
@@ -220,6 +234,95 @@ function makeIndexes(pack: RuntimePack): PackIndexes {
   return builder.build();
 }
 
+function emptyIndexes(): PackIndexes {
+  return {
+    exact: new Map(),
+    aliasPrefixes: new Set(),
+    fuzzy: makeFuzzyNode(),
+    romanRules: makeRuleNode(),
+    orthographicRules: [],
+  };
+}
+
+function buildUserIndexes(dictionary: UserDictionary, language: LanguageId): UserIndexes {
+  const overrides = new Map<string, { id: string; native: string }>();
+  const literalWords = new Set<string>();
+  const aliasPrefixes = new Set<string>();
+  const romanRules = makeRuleNode();
+  const orthographicRules: RuntimeRule[] = [];
+  const addWord = (raw: string): string => {
+    const key = raw.toLowerCase();
+    for (let end = 1; end <= key.length; end += 1) aliasPrefixes.add(key.slice(0, end));
+    return key;
+  };
+
+  for (const override of dictionary.exactOverrides) {
+    if (override.language === language) overrides.set(addWord(override.raw), override);
+  }
+  for (const alias of dictionary.aliases) {
+    if (alias.language === language) overrides.set(addWord(alias.alias), alias);
+  }
+  for (const literal of dictionary.literalWords) {
+    if (literal.language === language) literalWords.add(addWord(literal.raw));
+  }
+  for (const rule of dictionary.rules) {
+    if (rule.language !== language) continue;
+    const runtimeRule: RuntimeRule = {
+      id: `user:${rule.id}`,
+      kind: rule.kind,
+      from: rule.from,
+      to: rule.to,
+      priority: rule.priority,
+    };
+    if (runtimeRule.kind === 'orthographic-map') {
+      orthographicRules.push(runtimeRule);
+      continue;
+    }
+    let node = romanRules;
+    for (const letter of runtimeRule.from) {
+      let child = node.children.get(letter);
+      if (!child) {
+        child = makeRuleNode();
+        node.children.set(letter, child);
+      }
+      node = child;
+    }
+    node.rules.push(runtimeRule);
+  }
+  orthographicRules.sort((left, right) => left.priority - right.priority || compareText(left.id, right.id));
+  return { overrides, literalWords, aliasPrefixes, romanRules, orthographicRules, hasRules: dictionary.rules.some((rule) => rule.language === language) };
+}
+
+function mergeRuleNodes(left: RuleNode, right: RuleNode): RuleNode {
+  const children = new Map<string, RuleNode>();
+  for (const key of new Set([...left.children.keys(), ...right.children.keys()])) {
+    const leftChild = left.children.get(key);
+    const rightChild = right.children.get(key);
+    children.set(key, leftChild && rightChild
+      ? mergeRuleNodes(leftChild, rightChild)
+      : leftChild ?? rightChild!);
+  }
+  return {
+    children,
+    rules: [...left.rules, ...right.rules].sort((a, b) => a.priority - b.priority || compareText(a.id, b.id)),
+  };
+}
+
+function mergeIndexes(pack: PackIndexes, user: UserIndexes): PackIndexes {
+  if (!user.hasRules) {
+    return { ...pack, aliasPrefixes: user.aliasPrefixes.size === 0
+      ? pack.aliasPrefixes
+      : new Set([...pack.aliasPrefixes, ...user.aliasPrefixes]) };
+  }
+  return {
+    ...pack,
+    aliasPrefixes: new Set([...pack.aliasPrefixes, ...user.aliasPrefixes]),
+    romanRules: mergeRuleNodes(pack.romanRules, user.romanRules),
+    orthographicRules: [...pack.orthographicRules, ...user.orthographicRules]
+      .sort((left, right) => left.priority - right.priority || compareText(left.id, right.id)),
+  };
+}
+
 function compareAliasRef(left: AliasRef, right: AliasRef): number {
   return compareText(left.entry.native, right.entry.native) || compareText(left.entry.id, right.entry.id) || compareText(left.alias.text, right.alias.text);
 }
@@ -359,6 +462,15 @@ function isValidCandidate(candidate: Candidate, language: LanguageId): boolean {
 export function assessPackConfidence(pack: RuntimePack, candidates: readonly Candidate[]): ConfidenceAssessment {
   const ranked = candidates.filter((candidate) => isValidCandidate(candidate, pack.language)).slice().sort(compareCandidate).slice(0, LOCAL_ENGINE_LIMITS.nativeCandidates);
   const top = ranked[0];
+  if (top?.source === 'override') {
+    return Object.freeze({
+      topCandidateId: top.id,
+      score: top.score,
+      threshold: null,
+      calibrated: false,
+      canAutoCommit: true,
+    });
+  }
   const threshold = pack.rankingPolicy.autoCommit.threshold;
   const calibrated = threshold !== null && pack.rankingPolicy.autoCommit.calibrationSetId !== null;
   return Object.freeze({
@@ -374,13 +486,27 @@ export function literalFallback(raw: string): LiteralFallback {
   return Object.freeze({ kind: 'latin', text: raw });
 }
 
-function collectCandidates(pack: RuntimePack, request: TokenRequest, index: PackIndexes, allowFuzzy = true): CandidateGeneration {
+function collectCandidates(pack: RuntimePack, request: TokenRequest, index: PackIndexes, user: UserIndexes, allowFuzzy = true): CandidateGeneration {
   const fallback = literalFallback(typeof request?.raw === 'string' ? request.raw : '');
   if (!validRequest(request) || request.language !== pack.language) {
     return Object.freeze({ candidates: Object.freeze([]), literalFallback: fallback, expansions: 0, ruleCandidates: 0, budgetExhausted: false });
   }
   const key = normalizeLookupKey(request.raw, pack);
   if (!key) return Object.freeze({ candidates: Object.freeze([]), literalFallback: fallback, expansions: 0, ruleCandidates: 0, budgetExhausted: false });
+
+  if (user.literalWords.has(key)) {
+    return Object.freeze({ candidates: Object.freeze([]), literalFallback: fallback, expansions: 0, ruleCandidates: 0, budgetExhausted: false });
+  }
+  const override = user.overrides.get(key);
+  if (override) {
+    const candidate: Candidate = Object.freeze({
+      id: `user:${pack.language}:${override.id}`,
+      text: override.native,
+      source: 'override',
+      score: 1,
+    });
+    return Object.freeze({ candidates: Object.freeze([candidate].slice(0, request.limit)), literalFallback: fallback, expansions: 1, ruleCandidates: 0, budgetExhausted: false });
+  }
 
   const budget = makeBudget();
   const candidateByText = new Map<string, Candidate>();
@@ -436,10 +562,32 @@ function collectCandidates(pack: RuntimePack, request: TokenRequest, index: Pack
 
 function createEngineApi(
   getPack: (language: LanguageId) => RuntimePack | undefined,
-  indexes: Map<LanguageId, PackIndexes>,
+  baseIndexes: Map<LanguageId, PackIndexes>,
+  initialUserDictionary: UserDictionary = createEmptyUserDictionary(),
 ): LocalEngine {
   const overrunCount = new Map<LanguageId, number>();
   const fuzzyDisabled = new Set<LanguageId>();
+  let userDictionary = normalizeUserDictionary(initialUserDictionary);
+  let userIndexes = new Map<LanguageId, UserIndexes>();
+  let indexes = new Map<LanguageId, PackIndexes>();
+  const configureUserDictionary = (dictionary: UserDictionary): void => {
+    userDictionary = normalizeUserDictionary(dictionary);
+    userIndexes = new Map([...baseIndexes.keys()]
+      .map((language) => [language, buildUserIndexes(userDictionary, language)]));
+    indexes = new Map([...baseIndexes].map(([language, packIndex]) => [
+      language,
+      mergeIndexes(packIndex, userIndexes.get(language) ?? buildUserIndexes(userDictionary, language)),
+    ]));
+  };
+  configureUserDictionary(userDictionary);
+  const assessForLanguage = (language: LanguageId, pack: RuntimePack, candidates: readonly Candidate[]): ConfidenceAssessment => {
+    const assessment = assessPackConfidence(pack, candidates);
+    const top = candidates.find((candidate) => candidate.id === assessment.topCandidateId);
+    if (assessment.canAutoCommit && top?.source === 'rules' && userIndexes.get(language)?.hasRules) {
+      return Object.freeze({ ...assessment, canAutoCommit: false });
+    }
+    return assessment;
+  };
   const suggestDetailed = (request: TokenRequest): CandidateGeneration => {
     if (!request || typeof request.language !== 'string') {
       return Object.freeze({ candidates: Object.freeze([]), literalFallback: literalFallback(''), expansions: 0, ruleCandidates: 0, budgetExhausted: false });
@@ -453,7 +601,7 @@ function createEngineApi(
       ruleCandidates: 0,
       budgetExhausted: false,
     });
-    const result = collectCandidates(pack, request, index, !fuzzyDisabled.has(request.language));
+    const result = collectCandidates(pack, request, index, userIndexes.get(request.language)!, !fuzzyDisabled.has(request.language));
     const count = (overrunCount.get(request.language) ?? 0) + (result.budgetExhausted ? 1 : 0);
     overrunCount.set(request.language, count);
     if (count >= 3 && pack.rankingPolicy.candidatePrecedence.includes('fuzzy-alias')) {
@@ -470,13 +618,13 @@ function createEngineApi(
       if (!pack || !Array.isArray(candidates)) {
         return Object.freeze({ topCandidateId: null, score: null, threshold: null, calibrated: false, canAutoCommit: false });
       }
-      return assessPackConfidence(pack, candidates);
+      return assessForLanguage(language, pack, candidates);
     },
     canAutoCommit(request: TokenRequest, candidate: Candidate): boolean {
       if (!request || typeof request.language !== 'string' || !getPack(request.language) || !isValidCandidate(candidate, request.language)) return false;
       const candidates = suggest(request);
       const pack = getPack(request.language)!;
-      const assessment = assessPackConfidence(pack, candidates);
+      const assessment = assessForLanguage(request.language, pack, candidates);
       const top = candidates[0];
       return Boolean(assessment.canAutoCommit && top && top.id === candidate.id && top.text === candidate.text && top.source === candidate.source && top.score === candidate.score);
     },
@@ -487,22 +635,62 @@ function createEngineApi(
       if (!key) return false;
       return !/['-]/.test(key) || index.aliasPrefixes.has(key);
     },
+    configureUserDictionary,
     literalFallback,
   });
 }
 
-export function createPreparedLocalEngine(pack: RuntimePack, indexes: PackIndexes): LocalEngine {
-  return createEngineApi((language) => language === pack.language ? pack : undefined, new Map([[pack.language, indexes]]));
+export function createPreparedLocalEngine(pack: RuntimePack, indexes: PackIndexes, userDictionary: UserDictionary = createEmptyUserDictionary()): LocalEngine {
+  return createEngineApi((language) => language === pack.language ? pack : undefined, new Map([[pack.language, indexes]]), userDictionary);
 }
 
-export function createLocalEngine(packs: PackRegistry | readonly unknown[] = []): LocalEngine {
+function emptyUserPack(language: LanguageId): RuntimePack {
+  return {
+    schemaVersion: 1,
+    id: `user-data-${language}`,
+    language,
+    packVersion: 'user-data-v1',
+    rankingPolicy: {
+      id: `user-data-${language}`,
+      version: '1',
+      scoreScale: '0..1',
+      candidatePrecedence: ['override', 'rules'],
+      tieBreak: ['score-desc', 'candidate-nfc-lexical'],
+      aliasNormalization: 'ascii-lowercase',
+      priors: {
+        source: { override: 1, 'exact-alias': 0, 'fuzzy-alias': 0, rules: 0.6 },
+        commonnessBonus: 0,
+        naturalnessBonus: 0,
+        editDistancePenalty: 0,
+      },
+      autoCommit: { confidenceMetric: 'top1-score', targetPrecision: 0.95, threshold: null, calibrationSetId: null },
+    },
+    entries: [],
+    rules: [],
+  };
+}
+
+export function createUserDictionaryEngine(language: LanguageId, dictionary: UserDictionary = createEmptyUserDictionary()): LocalEngine {
+  const pack = emptyUserPack(language);
+  return createEngineApi((candidateLanguage) => candidateLanguage === language ? pack : undefined,
+    new Map([[language, emptyIndexes()]]), dictionary);
+}
+
+export function createLocalEngine(packs: PackRegistry | readonly unknown[] = [], userDictionary: UserDictionary = createEmptyUserDictionary()): LocalEngine {
   const registry = packs instanceof PackRegistry ? packs : createPackRegistry(packs);
   const indexes = new Map<LanguageId, ReturnType<typeof makeIndexes>>();
+  const userOnlyPacks = new Map<LanguageId, RuntimePack>();
   for (const language of registry.languages()) {
     const pack = registry.get(language);
     if (pack) indexes.set(language, makeIndexes(pack));
   }
-  return createEngineApi((language) => registry.get(language), indexes);
+  const normalizedDictionary = normalizeUserDictionary(userDictionary);
+  for (const language of ['hi', 'mr', 'ta', 'bn'] as const) {
+    if (registry.get(language)) continue;
+    userOnlyPacks.set(language, emptyUserPack(language));
+    indexes.set(language, emptyIndexes());
+  }
+  return createEngineApi((language) => registry.get(language) ?? userOnlyPacks.get(language), indexes, normalizedDictionary);
 }
 
 export { PackRegistry, createPackRegistry } from './registry.ts';

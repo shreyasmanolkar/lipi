@@ -97,5 +97,6 @@ export interface LocalEngine {
   canAutoCommit(request: TokenRequest, candidate: Candidate): boolean;
   /** True when raw is a prefix of a reviewed alias that contains an internal apostrophe or hyphen. */
   canContinueToken(language: LanguageId, raw: string): boolean;
+  configureUserDictionary?(dictionary: import("./user-dictionary.ts").UserDictionary): void;
   literalFallback(raw: string): LiteralFallback;
 }
